@@ -1,6 +1,7 @@
 package com.convation.clipingai.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -24,6 +25,10 @@ import com.convation.clipingai.data.local.StudioSettings
 import com.convation.clipingai.data.media.DeviceCapabilityInspector
 import com.convation.clipingai.data.media.VideoImportService
 import com.convation.clipingai.data.repository.ProjectRepository
+import com.convation.clipingai.data.youtube.LiveDashboardState
+import com.convation.clipingai.data.youtube.YouTubeLiveEngine
+import com.convation.clipingai.data.youtube.YouTubeMetadataService
+import com.convation.clipingai.data.youtube.YouTubeUploadService
 import com.convation.clipingai.domain.model.AiModelSpec
 import com.convation.clipingai.domain.model.CaptionStyleConfig
 import com.convation.clipingai.domain.model.CaptionTemplate
@@ -35,13 +40,19 @@ import com.convation.clipingai.domain.model.ExportConfig
 import com.convation.clipingai.domain.model.ExportResolution
 import com.convation.clipingai.domain.model.HighlightClip
 import com.convation.clipingai.domain.model.HighlightWeights
+import com.convation.clipingai.domain.model.LiveClippingControlMode
+import com.convation.clipingai.domain.model.LiveDetectedEvent
 import com.convation.clipingai.domain.model.ModelRole
 import com.convation.clipingai.domain.model.ProcessingMode
 import com.convation.clipingai.domain.model.TextOverlayConfig
 import com.convation.clipingai.domain.model.TranscriptLanguage
 import com.convation.clipingai.domain.model.TranscriptSegment
 import com.convation.clipingai.domain.model.VideoProject
+import com.convation.clipingai.domain.model.YouTubeShortsPreset
+import com.convation.clipingai.domain.model.YouTubeVideoMetadata
+import com.convation.clipingai.domain.model.YouTubeVideoSummary
 import com.convation.clipingai.domain.util.SubtitleFormatter
+import com.convation.clipingai.domain.util.YouTubeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -54,7 +65,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -81,6 +91,11 @@ data class StudioUiState(
     val isExporting: Boolean = false,
     val exportProgressPercent: Int = 0,
     val lastExportOutcome: ExportOutcome? = null,
+    val youtubeMetadata: YouTubeVideoMetadata? = null,
+    val isFetchingYoutube: Boolean = false,
+    val youtubeSummary: YouTubeVideoSummary? = null,
+    val liveDashboard: LiveDashboardState = LiveDashboardState(),
+    val isUploadingYoutube: Boolean = false,
     val isImporting: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
@@ -112,6 +127,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         highlightDao = database.highlightDao()
     )
     private val exportEngine = VideoExportEngine(application)
+    private val youtubeMetadataService = YouTubeMetadataService()
+    private val youtubeUploadService = YouTubeUploadService(application)
+    private val youtubeLiveEngine = YouTubeLiveEngine(
+        context = application,
+        audioExtractor = audioExtractor,
+        onnxRunner = onnxRunner,
+        hookTitleGenerator = hookGenerator,
+        modelManager = modelManager,
+        projectDao = database.projectDao(),
+        transcriptDao = database.transcriptDao(),
+        highlightDao = database.highlightDao()
+    )
     private val json = Json { ignoreUnknownKeys = true }
 
     private val selectedProjectId = MutableStateFlow<Long?>(null)
@@ -131,6 +158,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val isExporting = MutableStateFlow(false)
     private val exportProgressPercent = MutableStateFlow(0)
     private val lastExportOutcome = MutableStateFlow<ExportOutcome?>(null)
+    private val youtubeMetadata = MutableStateFlow<YouTubeVideoMetadata?>(null)
+    private val isFetchingYoutube = MutableStateFlow(false)
+    private val isUploadingYoutube = MutableStateFlow(false)
     private val visualTelemetryCache = mutableMapOf<Long, List<FrameVisualTelemetry>>()
 
     private var analysisJob: Job? = null
@@ -188,6 +218,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         EditorBundle(clips, capStyle, overlays, expCfg, expTriple.first, expTriple.second, expTriple.third)
     }
 
+    private val youtubeFlow = combine(
+        youtubeMetadata,
+        isFetchingYoutube,
+        youtubeLiveEngine.state,
+        isUploadingYoutube
+    ) { meta, fetching, live, uploading ->
+        YouTubeBundle(meta, fetching, live, uploading)
+    }
+
     private val controlsFlow = combine(
         analysisProgress,
         transcriptLanguage,
@@ -202,8 +241,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         coreDataFlow,
         modelFlow,
         editorStateFlow,
+        youtubeFlow,
         controlsFlow
-    ) { core, models, editor, controls ->
+    ) { core, models, editor, yt, controls ->
+        val ytSummary = YouTubeUtils.buildVideoAnalysisSummary(
+            segments = core.transcripts,
+            highlights = core.highlights,
+            chapters = yt.metadata?.chapters.orEmpty()
+        )
         StudioUiState(
             projects = core.projects,
             selectedProjectId = core.selectedProjectId,
@@ -225,6 +270,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isExporting = editor.isExporting,
             exportProgressPercent = editor.exportProgressPercent,
             lastExportOutcome = editor.lastExportOutcome,
+            youtubeMetadata = yt.metadata,
+            isFetchingYoutube = yt.isFetching,
+            youtubeSummary = ytSummary,
+            liveDashboard = yt.liveDashboard,
+            isUploadingYoutube = yt.isUploading,
             isImporting = controls.isImporting,
             statusMessage = controls.statusMessage,
             errorMessage = controls.errorMessage
@@ -267,6 +317,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage.value = throwable.message ?: "Unable to import selected video."
             }
         }
+    }
+
+    fun fetchYouTubeMetadata(url: String) {
+        viewModelScope.launch {
+            isFetchingYoutube.value = true
+            val res = youtubeMetadataService.fetchMetadata(url, uiState.value.settings.youtubeApiKey)
+            isFetchingYoutube.value = false
+            res.onSuccess { meta ->
+                youtubeMetadata.value = meta
+                statusMessage.value = "Loaded YouTube info: ${meta.title}"
+            }.onFailure { err ->
+                errorMessage.value = err.message ?: "Unable to read YouTube metadata."
+            }
+        }
+    }
+
+    fun attachAuthorizedYouTubeStream(streamUrl: String) {
+        val trimmed = streamUrl.trim()
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            errorMessage.value = "Enter a valid direct http(s) authorized .mp4 or .m3u8 stream URL."
+            return
+        }
+        importVideo(Uri.parse(trimmed)) {
+            youtubeMetadata.value = youtubeMetadata.value?.copy(isAuthorizedStreamAvailable = true)
+        }
+    }
+
+    fun applyYouTubeShortsPreset(preset: YouTubeShortsPreset) {
+        durationPreset.value = when (preset) {
+            YouTubeShortsPreset.S15 -> DurationPreset.S15
+            YouTubeShortsPreset.S30 -> DurationPreset.S30
+            YouTubeShortsPreset.S60 -> DurationPreset.S60
+            YouTubeShortsPreset.S180 -> DurationPreset.CUSTOM
+        }
+        if (preset == YouTubeShortsPreset.S180) {
+            customDurationSec.value = 180
+        }
+        statusMessage.value = "Applied ${preset.label} preset."
+    }
+
+    fun startLiveMonitoring(authorizedStreamUrl: String, clippingMode: ClippingMode) {
+        val title = youtubeMetadata.value?.title ?: "YouTube Live Stream"
+        youtubeLiveEngine.startMonitoring(
+            scope = viewModelScope,
+            authorizedStreamUrl = authorizedStreamUrl,
+            streamTitle = title,
+            clippingMode = clippingMode,
+            language = transcriptLanguage.value,
+            weights = uiState.value.settings.highlightWeights
+        )
+    }
+
+    fun stopLiveMonitoring() {
+        youtubeLiveEngine.stopMonitoring()
+    }
+
+    fun updateLiveSettings(
+        bufferSeconds: Int = uiState.value.liveDashboard.bufferSeconds,
+        controlMode: LiveClippingControlMode = uiState.value.liveDashboard.controlMode,
+        minScoreThreshold: Int = uiState.value.liveDashboard.minScoreThreshold,
+        storageLimitMb: Int = uiState.value.liveDashboard.storageLimitMb
+    ) {
+        youtubeLiveEngine.updateSettings(bufferSeconds, controlMode, minScoreThreshold, storageLimitMb)
+    }
+
+    fun captureLiveBufferManual(clippingMode: ClippingMode) {
+        youtubeLiveEngine.captureCurrentBufferNow(viewModelScope, clippingMode)
+        statusMessage.value = "Captured current rolling buffer to My Projects."
+    }
+
+    fun approveLiveEvent(event: LiveDetectedEvent, clippingMode: ClippingMode) {
+        youtubeLiveEngine.captureCurrentBufferNow(
+            scope = viewModelScope,
+            clippingMode = clippingMode,
+            existingEventId = event.id,
+            titleOverride = event.title
+        )
+        statusMessage.value = "Saved live highlight \"${event.title}\"."
+    }
+
+    fun dismissLiveEvent(eventId: String) {
+        youtubeLiveEngine.dismissEvent(eventId)
+    }
+
+    fun openProjectById(projectId: Long) {
+        val found = uiState.value.projects.firstOrNull { it.id == projectId } ?: return
+        openProject(found)
     }
 
     fun openProject(project: VideoProject) {
@@ -557,17 +694,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun generateClipThumbnail(project: VideoProject, timestampMs: Long) {
+        viewModelScope.launch {
+            val res = youtubeUploadService.generateThumbnail(
+                sourceUri = Uri.parse(project.sourceUri),
+                frameTimeMs = timestampMs,
+                baseName = project.title
+            )
+            res.onSuccess { (file, _) ->
+                statusMessage.value = "Saved thumbnail ${file.name} to Gallery."
+            }.onFailure { err ->
+                errorMessage.value = err.message ?: "Thumbnail generation failed."
+            }
+        }
+    }
+
     fun createShareIntent(outcome: ExportOutcome) =
         exportEngine.buildShareIntent(outcome.shareUri, uiState.value.selectedProject?.title ?: "Clip")
+
+    fun createYouTubeShareIntent(outcome: ExportOutcome): Intent =
+        youtubeUploadService.buildOpenYouTubeShareIntent(
+            outcome.shareUri,
+            uiState.value.highlights.firstOrNull { !it.isRejected }?.hooks?.youtubeShortsTitle
+                ?: uiState.value.selectedProject?.title
+                ?: "YouTube Short"
+        )
+
+    fun uploadExportToYouTube(
+        outcome: ExportOutcome,
+        oauthAccessToken: String,
+        title: String,
+        description: String,
+        tags: List<String>,
+        privacyStatus: String
+    ) {
+        viewModelScope.launch {
+            isUploadingYoutube.value = true
+            val res = youtubeUploadService.uploadWithOAuthToken(
+                videoFile = outcome.internalFile,
+                oauthAccessToken = oauthAccessToken,
+                title = title,
+                description = description,
+                tags = tags,
+                privacyStatus = privacyStatus
+            )
+            isUploadingYoutube.value = false
+            res.onSuccess {
+                statusMessage.value = "Uploaded to YouTube ($privacyStatus)."
+            }.onFailure { err ->
+                errorMessage.value = err.message ?: "YouTube upload failed."
+            }
+        }
+    }
 
     fun downloadModel(spec: AiModelSpec) {
         viewModelScope.launch {
             val result = modelManager.downloadModel(spec)
-            result.onSuccess {
-                statusMessage.value = "Downloaded ${spec.name}"
-            }.onFailure { err ->
-                errorMessage.value = err.message ?: "Model download failed."
-            }
+            result.onSuccess { statusMessage.value = "Downloaded ${spec.name}" }
+                .onFailure { err -> errorMessage.value = err.message ?: "Model download failed." }
         }
     }
 
@@ -648,6 +832,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.setPreferHardwareAcceleration(enabled) }
     }
 
+    fun setYoutubeApiKey(apiKey: String) {
+        viewModelScope.launch {
+            settingsRepository.setYoutubeApiKey(apiKey)
+            statusMessage.value = "Saved optional YouTube Data API v3 key."
+        }
+    }
+
     fun saveHighlightWeights(weights: HighlightWeights) {
         viewModelScope.launch {
             val saved = settingsRepository.setHighlightWeights(weights)
@@ -684,6 +875,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isExporting: Boolean,
         val exportProgressPercent: Int,
         val lastExportOutcome: ExportOutcome?
+    )
+
+    private data class YouTubeBundle(
+        val metadata: YouTubeVideoMetadata?,
+        val isFetching: Boolean,
+        val liveDashboard: LiveDashboardState,
+        val isUploading: Boolean
     )
 
     private data class ControlBundle(

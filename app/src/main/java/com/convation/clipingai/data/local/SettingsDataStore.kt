@@ -29,7 +29,8 @@ data class StudioSettings(
     val defaultCaptionTemplate: CaptionTemplate = CaptionTemplate.BOLD_VIRAL,
     val defaultTranscriptLanguage: TranscriptLanguage = TranscriptLanguage.HINGLISH,
     val preferHardwareAcceleration: Boolean = true,
-    val highlightWeights: HighlightWeights = HighlightWeights.DEFAULT
+    val highlightWeights: HighlightWeights = HighlightWeights.DEFAULT,
+    val youtubeApiKey: String = ""
 )
 
 class SettingsRepository(private val context: Context) {
@@ -49,7 +50,8 @@ class SettingsRepository(private val context: Context) {
                 runCatching { json.decodeFromString<HighlightWeights>(raw) }
                     .getOrNull()
                     ?.takeIf { it.isValid }
-            } ?: HighlightWeights.DEFAULT
+            } ?: HighlightWeights.DEFAULT,
+            youtubeApiKey = prefs[KEY_YOUTUBE_API_KEY] ?: ""
         )
     }
 
@@ -81,6 +83,10 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_HARDWARE_ACCEL] = enabled }
     }
 
+    suspend fun setYoutubeApiKey(apiKey: String) {
+        context.settingsDataStore.edit { it[KEY_YOUTUBE_API_KEY] = apiKey.trim() }
+    }
+
     suspend fun setHighlightWeights(weights: HighlightWeights): Boolean {
         if (!weights.isValid) return false
         context.settingsDataStore.edit {
@@ -101,5 +107,6 @@ class SettingsRepository(private val context: Context) {
         private val KEY_TRANSCRIPT_LANG = stringPreferencesKey("default_transcript_lang")
         private val KEY_HARDWARE_ACCEL = booleanPreferencesKey("prefer_hardware_accel")
         private val KEY_HIGHLIGHT_WEIGHTS = stringPreferencesKey("highlight_weights_json")
+        private val KEY_YOUTUBE_API_KEY = stringPreferencesKey("youtube_api_key")
     }
 }

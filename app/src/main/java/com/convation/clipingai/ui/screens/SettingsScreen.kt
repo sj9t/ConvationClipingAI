@@ -17,6 +17,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -52,11 +53,15 @@ fun SettingsScreen(
     onSetDefaultCaptionTemplate: (CaptionTemplate) -> Unit,
     onSetDefaultTranscriptLanguage: (TranscriptLanguage) -> Unit,
     onSetPreferHardwareAcceleration: (Boolean) -> Unit,
+    onSetYoutubeApiKey: (String) -> Unit,
     onSaveHighlightWeights: (HighlightWeights) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var draftWeights by remember(settings.highlightWeights) {
         mutableStateOf(settings.highlightWeights)
+    }
+    var draftYtApiKey by remember(settings.youtubeApiKey) {
+        mutableStateOf(settings.youtubeApiKey)
     }
 
     LaunchedEffect(settings.highlightWeights) {
@@ -237,6 +242,25 @@ fun SettingsScreen(
                     ) {
                         Text("Reset")
                     }
+                }
+            }
+        }
+
+        item {
+            SettingsCard(title = "Optional YouTube Data API v3 Key") {
+                Text(
+                    text = "Not required for public oEmbed metadata. Adding your own API key enables exact video duration, description chapters, and live status.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = draftYtApiKey,
+                    onValueChange = { draftYtApiKey = it },
+                    label = { Text("YouTube Data API v3 Key (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(onClick = { onSetYoutubeApiKey(draftYtApiKey) }) {
+                    Text("Save API Key")
                 }
             }
         }

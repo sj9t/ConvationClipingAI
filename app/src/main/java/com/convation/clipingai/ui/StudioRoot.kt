@@ -66,6 +66,8 @@ import com.convation.clipingai.ui.screens.ModelsScreen
 import com.convation.clipingai.ui.screens.MomentFinderScreen
 import com.convation.clipingai.ui.screens.ProjectsScreen
 import com.convation.clipingai.ui.screens.SettingsScreen
+import com.convation.clipingai.ui.screens.YouTubeClipperScreen
+import com.convation.clipingai.ui.screens.YouTubeLiveScreen
 import com.convation.clipingai.ui.theme.StudioColors
 import kotlinx.coroutines.launch
 
@@ -286,7 +288,51 @@ fun StudioRoot(viewModel: MainViewModel) {
                             },
                             onNavigateToProjects = { navigateTo(AppDestination.PROJECTS) },
                             onNavigateToFinder = { navigateTo(AppDestination.MOMENT_FINDER) },
-                            onNavigateToModels = { navigateTo(AppDestination.MODELS) }
+                            onNavigateToModels = { navigateTo(AppDestination.MODELS) },
+                            onNavigateToYouTube = { navigateTo(AppDestination.YOUTUBE_CLIPPER) },
+                            onNavigateToYouTubeLive = { navigateTo(AppDestination.YOUTUBE_LIVE) }
+                        )
+                    }
+                    composable(AppDestination.YOUTUBE_CLIPPER.route) {
+                        YouTubeClipperScreen(
+                            metadata = uiState.youtubeMetadata,
+                            isFetching = uiState.isFetchingYoutube,
+                            activeProject = uiState.selectedProject,
+                            transcriptSegments = uiState.transcriptSegments,
+                            highlights = uiState.highlights,
+                            videoSummary = uiState.youtubeSummary,
+                            analysisProgress = uiState.analysisProgress,
+                            onFetchMetadata = viewModel::fetchYouTubeMetadata,
+                            onAttachLocalVideo = launchVideoPicker,
+                            onAttachAuthorizedStreamUrl = viewModel::attachAuthorizedYouTubeStream,
+                            onApplyShortsPreset = viewModel::applyYouTubeShortsPreset,
+                            onStartAnalysis = {
+                                viewModel.startAiAnalysis { navigateTo(AppDestination.MOMENT_FINDER) }
+                            },
+                            onOpenMomentFinder = { navigateTo(AppDestination.MOMENT_FINDER) },
+                            onOpenClipInEditor = { clip ->
+                                viewModel.loadSingleClipIntoEditor(clip) {
+                                    navigateTo(AppDestination.EDITOR)
+                                }
+                            }
+                        )
+                    }
+                    composable(AppDestination.YOUTUBE_LIVE.route) {
+                        YouTubeLiveScreen(
+                            liveState = uiState.liveDashboard,
+                            youtubeMetadata = uiState.youtubeMetadata,
+                            defaultClippingMode = uiState.settings.defaultClippingMode,
+                            onCheckYouTubeLiveUrl = viewModel::fetchYouTubeMetadata,
+                            onUpdateLiveSettings = viewModel::updateLiveSettings,
+                            onStartMonitoring = viewModel::startLiveMonitoring,
+                            onStopMonitoring = viewModel::stopLiveMonitoring,
+                            onManualCapture = viewModel::captureLiveBufferManual,
+                            onApproveEvent = viewModel::approveLiveEvent,
+                            onDismissEvent = viewModel::dismissLiveEvent,
+                            onOpenSavedClip = { projId ->
+                                viewModel.openProjectById(projId)
+                                navigateTo(AppDestination.MOMENT_FINDER)
+                            }
                         )
                     }
                     composable(AppDestination.CLIPPER.route) {
@@ -346,6 +392,7 @@ fun StudioRoot(viewModel: MainViewModel) {
                             isExporting = uiState.isExporting,
                             exportProgressPercent = uiState.exportProgressPercent,
                             lastExportOutcome = uiState.lastExportOutcome,
+                            isUploadingYoutube = uiState.isUploadingYoutube,
                             onLoadProjectDefaultIntoEditor = {
                                 viewModel.sendSelectedHighlightsToEditor {}
                             },
@@ -361,10 +408,16 @@ fun StudioRoot(viewModel: MainViewModel) {
                             onPickMusicTrack = launchAudioPicker,
                             onUpdateExportConfig = viewModel::updateExportConfig,
                             onStartExport = viewModel::startExport,
+                            onSaveThumbnail = viewModel::generateClipThumbnail,
                             onShareExported = { outcome ->
                                 val intent = viewModel.createShareIntent(outcome)
                                 context.startActivity(Intent.createChooser(intent, "Share Exported Clip"))
-                            }
+                            },
+                            onShareToYouTube = { outcome ->
+                                val intent = viewModel.createYouTubeShareIntent(outcome)
+                                context.startActivity(intent)
+                            },
+                            onUploadToYouTubeWithOAuth = viewModel::uploadExportToYouTube
                         )
                     }
                     composable(AppDestination.PROJECTS.route) {
@@ -403,6 +456,7 @@ fun StudioRoot(viewModel: MainViewModel) {
                             onSetDefaultCaptionTemplate = viewModel::setDefaultCaptionTemplate,
                             onSetDefaultTranscriptLanguage = viewModel::setDefaultTranscriptLanguage,
                             onSetPreferHardwareAcceleration = viewModel::setPreferHardwareAcceleration,
+                            onSetYoutubeApiKey = viewModel::setYoutubeApiKey,
                             onSaveHighlightWeights = viewModel::saveHighlightWeights
                         )
                     }

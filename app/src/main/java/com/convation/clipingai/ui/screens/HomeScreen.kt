@@ -24,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Sensors
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
@@ -57,6 +59,8 @@ fun HomeScreen(
     onNavigateToProjects: () -> Unit,
     onNavigateToFinder: () -> Unit,
     onNavigateToModels: () -> Unit,
+    onNavigateToYouTube: () -> Unit,
+    onNavigateToYouTubeLive: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -158,6 +162,28 @@ fun HomeScreen(
                         Text("Analyze")
                     }
                 }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                QuickActionTile(
+                    icon = Icons.Outlined.SmartDisplay,
+                    title = "YouTube Clipper",
+                    subtitle = "URL + AI Shorts",
+                    onClick = onNavigateToYouTube,
+                    modifier = Modifier.weight(1f)
+                )
+                QuickActionTile(
+                    icon = Icons.Outlined.Sensors,
+                    title = "YouTube Live",
+                    subtitle = uiState.liveDashboard.monitorState.label,
+                    onClick = onNavigateToYouTubeLive,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 

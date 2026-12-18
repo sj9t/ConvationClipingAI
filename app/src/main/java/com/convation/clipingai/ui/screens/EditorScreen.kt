@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -39,6 +40,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.convation.clipingai.domain.util.YouTubeUtils
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +79,7 @@ fun EditorScreen(
     isExporting: Boolean,
     exportProgressPercent: Int,
     lastExportOutcome: ExportOutcome?,
+    isUploadingYoutube: Boolean,
     onLoadProjectDefaultIntoEditor: () -> Unit,
     onSplitClip: (String) -> Unit,
     onTrimClip: (String, Long, Long) -> Unit,
@@ -90,7 +93,10 @@ fun EditorScreen(
     onPickMusicTrack: () -> Unit,
     onUpdateExportConfig: ((ExportConfig) -> ExportConfig) -> Unit,
     onStartExport: () -> Unit,
+    onSaveThumbnail: (VideoProject, Long) -> Unit,
     onShareExported: (ExportOutcome) -> Unit,
+    onShareToYouTube: (ExportOutcome) -> Unit,
+    onUploadToYouTubeWithOAuth: (ExportOutcome, String, String, String, List<String>, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (project == null) {
@@ -107,6 +113,14 @@ fun EditorScreen(
     }
 
     var newOverlayText by remember { mutableStateOf("") }
+    var showYouTubeUploadDialog by remember { mutableStateOf(false) }
+    var ytOAuthToken by remember { mutableStateOf("") }
+    var ytUploadTitle by remember(project.title) { mutableStateOf("${project.title} #shorts") }
+    var ytUploadDescription by remember { mutableStateOf("Clipped with Convation Cliping AI") }
+    var ytPrivacy by remember { mutableStateOf("private") }
+
+    val totalTimelineMs = clips.sumOf { (it.durationMs / it.speed).toLong() }
+    val publishCheck = YouTubeUtils.validateYouTubeShortsExport(exportConfig.aspectRatio, totalTimelineMs)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -378,9 +392,9 @@ fun EditorScreen(
             }
         }
 
-        // Export Controls
+        // Export & YouTube Publishing Controls
         item {
-            EditorSectionCard(title = "Export MP4 (H.264 + AAC)") {
+            EditorSectionCard(title = "Export MP4 & YouTube Publishing Prep") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ExportResolution.entries.forEach { res ->
                         FilterChip(
@@ -391,6 +405,18 @@ fun EditorScreen(
                     }
                 }
 
+                if (clips.isNotEmpty()) {
+                    Text(
+                        text = if (publishCheck.warnings.isEmpty()) {
+                            "YouTube Shorts check passed (${publishCheck.durationSec}s, 9:16)"
+                        } else {
+                            publishCheck.warnings.joinToString(" ")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (publishCheck.warnings.isEmpty()) StudioColors.Success else StudioColors.Warning
+                    )
+                }
+
                 if (isExporting) {
                     LinearProgressIndicator(
                         progress = { (exportProgressPercent / 100f).coerceIn(0f, 1f) },
@@ -398,38 +424,128 @@ fun EditorScreen(
                     )
                     Text("Rendering MP4 ($exportProgressPercent%)…", style = MaterialTheme.typography.bodySmall)
                 } else {
-                    Button(
-                        onClick = onStartExport,
-                        enabled = clips.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = StudioColors.Primary,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Outlined.MovieCreation, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Export & Save to Gallery")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onStartExport,
+                            enabled = clips.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = StudioColors.Primary,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.MovieCreation, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Export MP4")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val ts = clips.firstOrNull()?.startMs ?: 0L
+                                onSaveThumbnail(project, ts)
+                            },
+                            enabled = clips.isNotEmpty()
+                        ) {
+                            Text("Thumbnail")
+                        }
                     }
                 }
 
                 if (lastExportOutcome != null) {
+                    StatusChip(text = "Saved MP4 to Gallery", tint = StudioColors.Success)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        StatusChip(text = "Saved MP4 Ready", tint = StudioColors.Success)
-                        OutlinedButton(onClick = { onShareExported(lastExportOutcome) }) {
+                        OutlinedButton(
+                            onClick = { onShareExported(lastExportOutcome) },
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(Icons.Outlined.Share, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text("Share")
                         }
+                        Button(
+                            onClick = { onShareToYouTube(lastExportOutcome) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Open YouTube")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { showYouTubeUploadDialog = true },
+                        enabled = !isUploadingYoutube,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isUploadingYoutube) "Uploading to YouTube…" else "Authorized YouTube API Upload")
                     }
                 }
             }
         }
+    }
+
+    if (showYouTubeUploadDialog && lastExportOutcome != null) {
+        AlertDialog(
+            onDismissRequest = { showYouTubeUploadDialog = false },
+            title = { Text("Authorize YouTube Upload") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Explicit approval required: video uploads only when you tap Confirm Upload.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = ytUploadTitle,
+                        onValueChange = { ytUploadTitle = it },
+                        label = { Text("Title") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = ytUploadDescription,
+                        onValueChange = { ytUploadDescription = it },
+                        label = { Text("Description") }
+                    )
+                    OutlinedTextField(
+                        value = ytOAuthToken,
+                        onValueChange = { ytOAuthToken = it },
+                        label = { Text("OAuth 2.0 Access Token") },
+                        singleLine = true
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("private", "unlisted", "public").forEach { p ->
+                            FilterChip(
+                                selected = ytPrivacy == p,
+                                onClick = { ytPrivacy = p },
+                                label = { Text(p) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showYouTubeUploadDialog = false
+                        onUploadToYouTubeWithOAuth(
+                            lastExportOutcome,
+                            ytOAuthToken,
+                            ytUploadTitle,
+                            ytUploadDescription,
+                            listOf("#shorts", "#clips"),
+                            ytPrivacy
+                        )
+                    },
+                    enabled = ytOAuthToken.isNotBlank() && ytUploadTitle.isNotBlank()
+                ) {
+                    Text("Confirm Upload")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showYouTubeUploadDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

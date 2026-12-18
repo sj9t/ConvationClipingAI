@@ -22,6 +22,9 @@ An open-source, offline-first Android video clipping studio built with **Kotlin*
 6. **Integrated Editor, Hardware Export & Model Manager (`Phases 8–9`)**
    - Multi-clip timeline (split, trim, reorder, speed `0.5x`–`2.0x`), text overlays, background music import, transitions, optional watermark, and hardware-accelerated H.264/AAC MP4 export (`720p`, `1080p`, `Original`) saved to Gallery + Share sheet.
    - Modular **AI Model Manager** (`ModelManagerRepository`) with OkHttp downloads, SHA-256 verification, delete/switch, and compatibility self-testing. See [MODELS.md](MODELS.md).
+7. **YouTube Clipper, YouTube Live Clipper & Publishing (`Sections 16–19`)**
+   - **YouTube Clipper** (`YouTubeMetadataService` + `YouTubeClipperScreen`): reads official YouTube oEmbed / optional YouTube Data API v3 metadata (title, channel, thumbnail, duration, chapters, live status), strictly respects YouTube ToS/DRM (attaching authorized local exports or permitted `.m3u8`/`.mp4` streams), and provides searchable transcripts, video summaries, Shorts presets (`15s`, `30s`, `60s`, `3m`), thumbnail extraction, YouTube Share intent, and explicit user-approved OAuth Data API v3 resumable upload.
+   - **YouTube Live Clipper** (`YouTubeLiveEngine` + `YouTubeLiveScreen`): connects to permitted unencrypted HLS (`.m3u8`) live streams with a configurable rolling ring buffer (`30s`, `60s`, `90s`, `120s`, custom), continuous live analysis (`Whisper.cpp` + acoustic/visual scoring), Manual / Assisted / Automatic modes (`60+` / `75+` / `90+` thresholds), and automatic stream reconnection recovery.
 
 ## Building & Testing
 

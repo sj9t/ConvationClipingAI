@@ -6,7 +6,9 @@ import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -30,6 +32,20 @@ enum class AppDestination(
         shortLabel = "Clipper",
         icon = Icons.Outlined.AutoAwesome,
         showInBottomBar = true
+    ),
+    YOUTUBE_CLIPPER(
+        route = "youtube_clipper",
+        label = "YouTube Clipper",
+        shortLabel = "YouTube",
+        icon = Icons.Outlined.SmartDisplay,
+        showInBottomBar = false
+    ),
+    YOUTUBE_LIVE(
+        route = "youtube_live",
+        label = "YouTube Live Clipper",
+        shortLabel = "YT Live",
+        icon = Icons.Outlined.Sensors,
+        showInBottomBar = false
     ),
     MOMENT_FINDER(
         route = "moment_finder",
