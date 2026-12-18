@@ -95,7 +95,7 @@ object LicenseRegistry {
         ThirdPartyLicenseEntry(
             name = "Google AI Edge LiteRT",
             author = "Google AI Edge",
-            version = "2.4.1",
+            version = "1.4.2",
             sourceUrl = "https://github.com/google-ai-edge/LiteRT",
             license = "Apache-2.0",
             category = "Software Library",

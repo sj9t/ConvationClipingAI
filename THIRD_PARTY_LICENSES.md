@@ -11,7 +11,7 @@
 | Silero VAD v5 | Silero Team | v5 | https://github.com/snakers4/silero-vad | MIT | Retain MIT notice | Permitted | Permitted |
 | Whisper Tiny / Small Multilingual | OpenAI / ggerganov / k2-fsa | ggml & int8-onnx | https://huggingface.co/ggerganov/whisper.cpp | MIT | Retain MIT notice | User download | Permitted |
 | Google MediaPipe GenAI | Google AI Edge | 0.10.27 | https://github.com/google-ai-edge/mediapipe | Apache-2.0 | Include Apache-2.0 notice | Permitted | Permitted |
-| Google AI Edge LiteRT | Google AI Edge | 2.4.1 | https://github.com/google-ai-edge/LiteRT | Apache-2.0 | Include Apache-2.0 notice | Permitted | Permitted |
+| Google AI Edge LiteRT | Google AI Edge | 1.4.2 | https://github.com/google-ai-edge/LiteRT | Apache-2.0 | Include Apache-2.0 notice | Permitted | Permitted |
 | ONNX Runtime Mobile | Microsoft | 1.20.0 | https://github.com/microsoft/onnxruntime | MIT | Retain MIT notice | Permitted | Permitted |
 | Chaquopy | Chaquo Ltd | 16.1.0 | https://github.com/chaquo/chaquopy | MIT | Retain MIT notice | Permitted | Permitted |
 | yt-dlp | yt-dlp contributors | PyPI | https://github.com/yt-dlp/yt-dlp | Unlicense | Public domain | Permitted; DRM/auth bypass blocked | Permitted (follow site ToS) |
