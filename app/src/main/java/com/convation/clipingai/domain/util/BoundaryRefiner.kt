@@ -11,7 +11,7 @@ object BoundaryRefiner {
     private val SENTENCE_ENDINGS = charArrayOf('.', '!', '?', '।')
 
     /**
-     * Refines a candidate [anchorStartMs..anchorEndMs] so it:
+     * Refines a candidate [anchorStartMs]..[anchorEndMs] window so it:
      * - starts slightly before the sentence/moment,
      * - preserves complete sentences from [segments],
      * - includes a short post-moment reaction tail,
