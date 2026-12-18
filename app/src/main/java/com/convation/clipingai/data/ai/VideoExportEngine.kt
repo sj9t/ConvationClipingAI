@@ -3,6 +3,7 @@ package com.convation.clipingai.data.ai
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PorterDuff
@@ -19,11 +20,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.CanvasOverlay
+import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.Crop
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -221,7 +224,7 @@ class VideoExportEngine(private val context: Context) {
                     textOverlays = textOverlays,
                     watermarkText = exportConfig.watermarkText
                 )
-                videoEffects.add(OverlayEffect(ImmutableList.of(overlay)))
+                videoEffects.add(OverlayEffect(ImmutableList.of<TextureOverlay>(overlay)))
             }
 
             val audioProcessors = mutableListOf<AudioProcessor>()
@@ -333,7 +336,10 @@ private class StudioCanvasOverlay(
     private val captionStyle: CaptionStyleConfig,
     private val textOverlays: List<TextOverlayConfig>,
     private val watermarkText: String
-) : CanvasOverlay(true) {
+) : BitmapOverlay() {
+
+    private var backingBitmap: Bitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+    private var backingCanvas: Canvas = Canvas(backingBitmap)
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -346,7 +352,23 @@ private class StudioCanvasOverlay(
     }
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
+    override fun configure(videoSize: Size) {
+        super.configure(videoSize)
+        val w = videoSize.width.coerceAtLeast(16)
+        val h = videoSize.height.coerceAtLeast(16)
+        if (backingBitmap.width != w || backingBitmap.height != h) {
+            backingBitmap.recycle()
+            backingBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            backingCanvas = Canvas(backingBitmap)
+        }
+    }
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        onDraw(backingCanvas, presentationTimeUs)
+        return backingBitmap
+    }
+
+    private fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
         canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         val width = canvas.width.toFloat()
         val height = canvas.height.toFloat()

@@ -58,7 +58,8 @@ object BoundaryRefiner {
         while (endIdx < segments.lastIndex) {
             val curSeg = segments[endIdx]
             val curSpan = curSeg.endMs - segments[startIdx].startMs
-            val endsSentence = curSeg.text.trim().lastOrNull() in SENTENCE_ENDINGS
+            val trimmedCur = curSeg.text.trim()
+            val endsSentence = trimmedCur.isNotEmpty() && trimmedCur.last() in SENTENCE_ENDINGS
             if (curSpan >= minDurationMs && endsSentence) break
             if (curSpan >= maxDurationMs) break
             endIdx++

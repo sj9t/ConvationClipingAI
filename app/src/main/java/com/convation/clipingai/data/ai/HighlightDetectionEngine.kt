@@ -307,7 +307,7 @@ class HighlightDetectionEngine(
     private fun scoreStandaloneContext(text: String, segments: List<TranscriptSegment>): Double {
         if (text.isBlank()) return 45.0
         val trimmed = text.trim()
-        val endsCleanly = trimmed.lastOrNull() in charArrayOf('.', '!', '?', '।')
+        val endsCleanly = trimmed.isNotEmpty() && trimmed.last() in charArrayOf('.', '!', '?', '।')
         val wordCount = trimmed.split(Regex("\\s+")).size
         var score = if (wordCount in 18..140) 76.0 else 55.0
         if (endsCleanly) score += 12.0
