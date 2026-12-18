@@ -2,6 +2,7 @@ package com.convation.clipingai.data.ai
 
 import android.content.Context
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.tensorflow.lite.Interpreter
@@ -39,13 +40,22 @@ class MediaPipeGenAiEngine(private val context: Context) {
                     val options = LlmInference.LlmInferenceOptions.builder()
                         .setModelPath(file.absolutePath)
                         .setMaxTokens(maxTokens)
-                        .setTopK(40)
-                        .setTemperature(0.25f)
+                        .setMaxTopK(40)
                         .build()
                     val llm = LlmInference.createFromOptions(context, options)
                     try {
-                        val combined = if (systemPrompt.isBlank()) userPrompt else "$systemPrompt\n\n$userPrompt"
-                        llm.generateResponse(combined)
+                        val sessionOptions = LlmInferenceSession.LlmInferenceSessionOptions.builder()
+                            .setTopK(40)
+                            .setTemperature(0.25f)
+                            .build()
+                        val session = LlmInferenceSession.createFromOptions(llm, sessionOptions)
+                        try {
+                            val combined = if (systemPrompt.isBlank()) userPrompt else "$systemPrompt\n\n$userPrompt"
+                            session.addQueryChunk(combined)
+                            session.generateResponse()
+                        } finally {
+                            runCatching { session.close() }
+                        }
                     } finally {
                         runCatching { llm.close() }
                     }
