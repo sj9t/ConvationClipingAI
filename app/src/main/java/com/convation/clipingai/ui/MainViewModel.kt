@@ -12,11 +12,14 @@ import com.convation.clipingai.data.ai.FastStreamCopier
 import com.convation.clipingai.data.ai.FrameVisualTelemetry
 import com.convation.clipingai.data.ai.HighlightDetectionEngine
 import com.convation.clipingai.data.ai.HookTitleGenerator
+import com.convation.clipingai.data.ai.MediaPipeGenAiEngine
 import com.convation.clipingai.data.ai.ModelCompatibilityResult
 import com.convation.clipingai.data.ai.ModelDownloadProgress
 import com.convation.clipingai.data.ai.ModelManagerRepository
 import com.convation.clipingai.data.ai.OnnxModelRunner
+import com.convation.clipingai.data.ai.PythonMediaBridge
 import com.convation.clipingai.data.ai.SequentialAnalysisOrchestrator
+import com.convation.clipingai.data.ai.SherpaOnnxEngine
 import com.convation.clipingai.data.ai.VlmNativeBridge
 import com.convation.clipingai.data.ai.VideoExportEngine
 import com.convation.clipingai.data.local.AppDatabase
@@ -50,9 +53,12 @@ import com.convation.clipingai.domain.model.TextOverlayConfig
 import com.convation.clipingai.domain.model.TranscriptLanguage
 import com.convation.clipingai.domain.model.TranscriptSegment
 import com.convation.clipingai.domain.model.VideoProject
+import com.convation.clipingai.domain.model.YouTubeLiveStatus
 import com.convation.clipingai.domain.model.YouTubeShortsPreset
 import com.convation.clipingai.domain.model.YouTubeVideoMetadata
 import com.convation.clipingai.domain.model.YouTubeVideoSummary
+import com.convation.clipingai.domain.util.ModelSelectionAdvisor
+import com.convation.clipingai.domain.util.RecommendedModelPlan
 import com.convation.clipingai.domain.util.SubtitleFormatter
 import com.convation.clipingai.domain.util.YouTubeUtils
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +105,7 @@ data class StudioUiState(
     val liveDashboard: LiveDashboardState = LiveDashboardState(),
     val isUploadingYoutube: Boolean = false,
     val stageBenchmarks: StageBenchmarkMetrics? = null,
+    val recommendedModelPlan: RecommendedModelPlan? = null,
     val isImporting: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
@@ -121,6 +128,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val hookGenerator = HookTitleGenerator()
     private val highlightEngine = HighlightDetectionEngine(hookGenerator)
     private val fastStreamCopier = FastStreamCopier(application)
+    private val sherpaOnnxEngine = SherpaOnnxEngine()
+    private val mediaPipeGenAiEngine = MediaPipeGenAiEngine(application)
+    private val pythonMediaBridge = PythonMediaBridge()
     private val orchestrator = SequentialAnalysisOrchestrator(
         context = application,
         audioExtractor = audioExtractor,
@@ -128,6 +138,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         highlightEngine = highlightEngine,
         hookTitleGenerator = hookGenerator,
         fastStreamCopier = fastStreamCopier,
+        sherpaOnnxEngine = sherpaOnnxEngine,
+        mediaPipeGenAiEngine = mediaPipeGenAiEngine,
         modelManager = modelManager,
         transcriptDao = database.transcriptDao(),
         highlightDao = database.highlightDao()
@@ -282,6 +294,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             liveDashboard = yt.liveDashboard,
             isUploadingYoutube = yt.isUploading,
             stageBenchmarks = controls.analysisProgress.benchmarks,
+            recommendedModelPlan = ModelSelectionAdvisor.selectOptimalPlan(
+                capabilities = models.capabilities,
+                condition = capabilityInspector.inspectRuntimeCondition(),
+                requestedMode = core.settings.defaultProcessingMode
+            ),
             isImporting = controls.isImporting,
             statusMessage = controls.statusMessage,
             errorMessage = controls.errorMessage
@@ -348,6 +365,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         importVideo(Uri.parse(trimmed)) {
             youtubeMetadata.value = youtubeMetadata.value?.copy(isAuthorizedStreamAvailable = true)
+        }
+    }
+
+    fun inspectPermittedMediaWithYtDlp(url: String) {
+        viewModelScope.launch {
+            isFetchingYoutube.value = true
+            val res = pythonMediaBridge.inspectMediaMetadata(url.trim())
+            isFetchingYoutube.value = false
+            res.onSuccess { info ->
+                youtubeMetadata.value = YouTubeVideoMetadata(
+                    videoId = info.id.ifBlank { url.hashCode().toString() },
+                    sourceUrl = url.trim(),
+                    title = info.title.ifBlank { "Permitted Media" },
+                    channelName = info.channel.ifBlank { "Unknown" },
+                    thumbnailUrl = info.thumbnail.ifBlank { null },
+                    durationMs = info.durationMs,
+                    description = info.description,
+                    chapters = pythonMediaBridge.toDomainChapters(info.chapters),
+                    liveStatus = if (info.isLive) YouTubeLiveStatus.LIVE else YouTubeLiveStatus.NONE,
+                    accessNote = info.restrictedReason.ifBlank {
+                        if (info.directUrl.isNotBlank()) {
+                            "Permitted non-DRM stream metadata extracted via yt-dlp."
+                        } else {
+                            "Metadata loaded. Attach an authorized video file or permitted stream URL."
+                        }
+                    },
+                    isAuthorizedStreamAvailable = info.directUrl.isNotBlank() && info.restrictedReason.isBlank()
+                )
+                statusMessage.value = "Inspected via yt-dlp: ${info.title}"
+            }.onFailure { err ->
+                errorMessage.value = err.message ?: "yt-dlp inspection failed."
+            }
+        }
+    }
+
+    fun importPermittedMediaWithYtDlp(url: String) {
+        viewModelScope.launch {
+            isImporting.value = true
+            val outDir = File(getApplication<Application>().filesDir, "permitted_imports")
+            val res = pythonMediaBridge.downloadPermittedMedia(url.trim(), outDir)
+            isImporting.value = false
+            res.onSuccess { dl ->
+                val file = File(dl.filePath)
+                if (file.exists()) {
+                    importVideo(Uri.fromFile(file))
+                } else {
+                    errorMessage.value = "Downloaded file not found."
+                }
+            }.onFailure { err ->
+                errorMessage.value = err.message ?: "Permitted media import blocked or failed."
+            }
         }
     }
 

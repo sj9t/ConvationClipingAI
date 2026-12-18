@@ -80,10 +80,22 @@ class ModelManagerRepository(
                     modelId = spec.id,
                     url = spec.auxiliaryDownloadUrl,
                     targetFile = auxFile,
-                    progressBase = 0.72f,
-                    progressSpan = 0.28f
+                    progressBase = 0.65f,
+                    progressSpan = 0.25f
                 )
-                auxSize = auxFile.length()
+                auxSize += auxFile.length()
+            }
+
+            spec.extraDownloads.forEachIndexed { idx, (extraName, extraUrl) ->
+                val extraFile = File(modelsDir, extraName)
+                downloadSingleFile(
+                    modelId = spec.id,
+                    url = extraUrl,
+                    targetFile = extraFile,
+                    progressBase = 0.90f + (idx * 0.05f),
+                    progressSpan = 0.05f
+                )
+                auxSize += extraFile.length()
             }
 
             // Activate this model for its role if none active yet
@@ -141,6 +153,32 @@ class ModelManagerRepository(
                 val loaded = WhisperNativeBridge.loadModel(primary.absolutePath)
                 WhisperNativeBridge.unload()
                 loaded
+            }
+            ModelRuntime.SHERPA_ONNX -> {
+                if (spec.role == ModelRole.VOICE_ACTIVITY) {
+                    val cfg = com.k2fsa.sherpa.onnx.VadModelConfig(
+                        sileroVadModelConfig = com.k2fsa.sherpa.onnx.SileroVadModelConfig(model = primary.absolutePath)
+                    )
+                    runCatching {
+                        val vad = com.k2fsa.sherpa.onnx.Vad(assetManager = null, config = cfg)
+                        vad.release()
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    val tokens = File(primary.parentFile, "tiny-tokens.txt")
+                    val dec = installed.auxiliaryPath?.let { File(it) }
+                    primary.exists() && dec?.exists() == true && tokens.exists()
+                }
+            }
+            ModelRuntime.MEDIAPIPE_LITERT -> {
+                if (primary.name.endsWith(".gguf", true)) {
+                    VlmNativeBridge.init(context.applicationInfo.nativeLibraryDir)
+                    val loaded = VlmNativeBridge.loadModel(primary.absolutePath, null, 1024, 2)
+                    VlmNativeBridge.unload()
+                    loaded
+                } else {
+                    MediaPipeGenAiEngine(context).verifyLiteRtModel(primary)
+                }
             }
             ModelRuntime.LLAMA_CPP_MTMD -> {
                 VlmNativeBridge.init(context.applicationInfo.nativeLibraryDir)

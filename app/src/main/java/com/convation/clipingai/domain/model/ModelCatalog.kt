@@ -2,12 +2,16 @@ package com.convation.clipingai.domain.model
 
 enum class ModelRuntime {
     WHISPER_CPP,
+    SHERPA_ONNX,
     LLAMA_CPP_MTMD,
+    MEDIAPIPE_LITERT,
     ONNX_RUNTIME
 }
 
 enum class ModelRole(val label: String) {
     SPEECH_ASR("Speech Recognition (Hindi/English/Hinglish)"),
+    VOICE_ACTIVITY("Voice Activity Detection (Speech vs Silence)"),
+    TEXT_LLM("On-Device Text LLM (Summary, Hooks, Semantic)"),
     VISION_LANGUAGE("Visual + Semantic Understanding"),
     SCENE_BOUNDARY("Shot Boundary Detection"),
     AUDIO_EVENTS("Audio Event Detection"),
@@ -28,6 +32,7 @@ data class AiModelSpec(
     val downloadUrl: String,
     val auxiliaryFileName: String? = null,
     val auxiliaryDownloadUrl: String? = null,
+    val extraDownloads: List<Pair<String, String>> = emptyList(),
     val description: String,
     val isOptional: Boolean = false
 )
@@ -35,6 +40,37 @@ data class AiModelSpec(
 object ModelCatalog {
 
     val allModels: List<AiModelSpec> = listOf(
+        AiModelSpec(
+            id = "silero_vad",
+            name = "Silero VAD v5 (ONNX)",
+            version = "v5",
+            role = ModelRole.VOICE_ACTIVITY,
+            runtime = ModelRuntime.SHERPA_ONNX,
+            license = "MIT",
+            sizeEstimateLabel = "~1.8 MB",
+            minRamGb = 2,
+            fileName = "silero_vad.onnx",
+            downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+            description = "Fast speech vs silence segmentation to skip dead sections before ASR."
+        ),
+        AiModelSpec(
+            id = "sherpa_whisper_tiny_int8",
+            name = "Sherpa-ONNX Whisper Tiny (INT8)",
+            version = "tiny-int8",
+            role = ModelRole.SPEECH_ASR,
+            runtime = ModelRuntime.SHERPA_ONNX,
+            license = "MIT",
+            sizeEstimateLabel = "~112 MB",
+            minRamGb = 4,
+            fileName = "tiny-encoder.int8.onnx",
+            downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-encoder.int8.onnx",
+            auxiliaryFileName = "tiny-decoder.int8.onnx",
+            auxiliaryDownloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-decoder.int8.onnx",
+            extraDownloads = listOf(
+                "tiny-tokens.txt" to "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-tokens.txt"
+            ),
+            description = "Lightweight INT8 ONNX multilingual ASR (Hindi & English) via Sherpa-ONNX."
+        ),
         AiModelSpec(
             id = "whisper_tiny_q8",
             name = "Whisper Tiny Multilingual (Q8_0)",
@@ -60,6 +96,32 @@ object ModelCatalog {
             fileName = "ggml-small-q5_1.bin",
             downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
             description = "Higher-accuracy Hindi, English, and Hinglish transcription for Balanced/Quality modes."
+        ),
+        AiModelSpec(
+            id = "qwen2_5_0_5b",
+            name = "Qwen2.5-0.5B-Instruct (Q4_K_M)",
+            version = "0.5B-Q4_K_M",
+            role = ModelRole.TEXT_LLM,
+            runtime = ModelRuntime.MEDIAPIPE_LITERT,
+            license = "Apache-2.0",
+            sizeEstimateLabel = "~400 MB",
+            minRamGb = 4,
+            fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            description = "Fast on-device transcript analysis, short descriptions, and hook generation."
+        ),
+        AiModelSpec(
+            id = "qwen2_5_1_5b",
+            name = "Qwen2.5-1.5B-Instruct (Q4_K_M)",
+            version = "1.5B-Q4_K_M",
+            role = ModelRole.TEXT_LLM,
+            runtime = ModelRuntime.MEDIAPIPE_LITERT,
+            license = "Apache-2.0",
+            sizeEstimateLabel = "~1.1 GB",
+            minRamGb = 6,
+            fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            description = "Deeper semantic context, summarization, caption refinement, and advanced hooks."
         ),
         AiModelSpec(
             id = "qwen3_vl_2b_q4",

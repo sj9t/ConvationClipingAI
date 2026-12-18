@@ -67,6 +67,8 @@ fun YouTubeClipperScreen(
     videoSummary: YouTubeVideoSummary?,
     analysisProgress: AnalysisProgressState,
     onFetchMetadata: (String) -> Unit,
+    onInspectPermittedYtDlp: (String) -> Unit,
+    onImportPermittedYtDlp: (String) -> Unit,
     onAttachLocalVideo: () -> Unit,
     onAttachAuthorizedStreamUrl: (String) -> Unit,
     onApplyShortsPreset: (YouTubeShortsPreset) -> Unit,
@@ -127,7 +129,24 @@ fun YouTubeClipperScreen(
                     } else {
                         Icon(Icons.Outlined.Link, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Load YouTube Video Info")
+                        Text("Load Official YouTube Info")
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onInspectPermittedYtDlp(youtubeUrlInput) },
+                        enabled = youtubeUrlInput.isNotBlank() && !isFetching,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("yt-dlp Inspect")
+                    }
+                    OutlinedButton(
+                        onClick = { onImportPermittedYtDlp(youtubeUrlInput) },
+                        enabled = youtubeUrlInput.isNotBlank() && !isFetching,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Permitted Download")
                     }
                 }
             }

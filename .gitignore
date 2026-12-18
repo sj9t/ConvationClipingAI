@@ -7,6 +7,7 @@
 /app/build
 /captures
 /dist
+/app/libs
 .externalNativeBuild
 .cxx
 *.apk

@@ -15,9 +15,20 @@
     public void onProgress(int);
 }
 
-# ONNX Runtime & Media3
+# ONNX Runtime, Sherpa-ONNX, MediaPipe GenAI, LiteRT, Chaquopy & Media3
 -keep class ai.onnxruntime.** { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class com.google.mediapipe.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+-keep class org.tensorflow.lite.** { *; }
+-keep class com.chaquo.** { *; }
+
 -dontwarn ai.onnxruntime.**
+-dontwarn com.k2fsa.sherpa.onnx.**
+-dontwarn com.google.mediapipe.**
+-dontwarn com.google.ai.edge.litert.**
+-dontwarn org.tensorflow.lite.**
+-dontwarn com.chaquo.**
 -dontwarn androidx.media3.**
 -dontwarn okhttp3.**
 -dontwarn okio.**

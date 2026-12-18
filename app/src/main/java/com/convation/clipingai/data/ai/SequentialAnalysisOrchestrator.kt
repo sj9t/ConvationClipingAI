@@ -63,6 +63,8 @@ class SequentialAnalysisOrchestrator(
     private val highlightEngine: HighlightDetectionEngine,
     private val hookTitleGenerator: HookTitleGenerator,
     private val fastStreamCopier: FastStreamCopier,
+    private val sherpaOnnxEngine: SherpaOnnxEngine,
+    private val mediaPipeGenAiEngine: MediaPipeGenAiEngine,
     private val modelManager: ModelManagerRepository,
     private val transcriptDao: TranscriptDao,
     private val highlightDao: HighlightDao
@@ -154,6 +156,19 @@ class SequentialAnalysisOrchestrator(
                 emptyList()
             }
 
+            // Optional Silero VAD speech boundary detection (Stage 1 speech vs silence)
+            val vadModel = modelManager.findActiveModelPath(ModelRole.VOICE_ACTIVITY)
+            val vadIntervals = if (vadModel != null && pcmFile != null && extractedAudio != null) {
+                sherpaOnnxEngine.detectSpeechSegments(
+                    sileroVadOnnxPath = vadModel.primaryPath,
+                    audioExtractor = audioExtractor,
+                    pcmFile = pcmFile,
+                    totalSamples16k = extractedAudio.totalSamples16k
+                )
+            } else {
+                emptyList()
+            }
+
             val s1Ms = System.currentTimeMillis() - s1Start
             currentBenchmarks = currentBenchmarks.copy(stage1ScanMs = s1Ms)
             if (cancelRequested || !coroutineContext.isActive) error("Analysis cancelled.")
@@ -211,7 +226,7 @@ class SequentialAnalysisOrchestrator(
             if (cancelRequested || !coroutineContext.isActive) error("Analysis cancelled.")
 
             // ==========================================================
-            // STAGE 4: SELECTIVE AI (Whisper Tiny ONLY on Candidate Windows + Optional VLM)
+            // STAGE 4: SELECTIVE AI (Whisper Tiny / Sherpa-ONNX ONLY on Candidate Windows + Optional VLM + Qwen2.5)
             // ==========================================================
             val s4Start = System.currentTimeMillis()
             val whisperModel = modelManager.findPreferredFastWhisperModel()
@@ -220,7 +235,43 @@ class SequentialAnalysisOrchestrator(
             var usedWhisper = false
             val allSelectiveSegments = mutableListOf<TranscriptSegment>()
 
-            if (whisperModel != null && pcmFile != null && preliminaryWithIds.isNotEmpty()) {
+            if (whisperModel != null && whisperModel.modelId == "sherpa_whisper_tiny_int8" && vadIntervals.isNotEmpty()) {
+                report("Stage 4: Selective AI", 54, "Transcribing VAD speech windows via Sherpa-ONNX Whisper Tiny INT8…")
+                val encoderPath = whisperModel.primaryPath
+                val decoderPath = whisperModel.auxiliaryPath.orEmpty()
+                val tokensPath = File(File(encoderPath).parentFile, "tiny-tokens.txt").absolutePath
+                val sherpaSegs = sherpaOnnxEngine.transcribeWithWhisperOnnx(
+                    projectId = project.id,
+                    encoderOnnxPath = encoderPath,
+                    decoderOnnxPath = decoderPath,
+                    tokensPath = tokensPath,
+                    languageCode = language.whisperCode,
+                    speechIntervals = vadIntervals.filter { v ->
+                        preliminaryWithIds.any { p -> v.endMs >= p.startMs && v.startMs <= p.endMs }
+                    }
+                )
+                if (sherpaSegs.isNotEmpty()) {
+                    usedWhisper = true
+                    allSelectiveSegments.addAll(sherpaSegs)
+                    transcriptDao.deleteForProject(project.id)
+                    transcriptDao.insertAll(sherpaSegs.map { TranscriptSegmentEntity.fromDomain(it) })
+                    preliminaryWithIds.forEach { prelim ->
+                        val excerpt = sherpaSegs
+                            .filter { it.endMs >= prelim.startMs && it.startMs <= prelim.endMs }
+                            .joinToString(" ") { it.text }.trim().ifBlank { prelim.transcriptExcerpt }
+                        val updatedHooks = hookTitleGenerator.generate(excerpt, prelim.category, project.clippingMode, false)
+                        highlightDao.upsert(
+                            HighlightClipEntity.fromDomain(
+                                prelim.copy(
+                                    transcriptExcerpt = excerpt,
+                                    hooks = updatedHooks,
+                                    refinementStage = RefinementStage.SELECTIVE_AI
+                                )
+                            )
+                        )
+                    }
+                }
+            } else if (whisperModel != null && pcmFile != null && preliminaryWithIds.isNotEmpty()) {
                 report("Stage 4: Selective AI", 52, "Loading fast Whisper model for selected moments…")
                 if (WhisperNativeBridge.loadModel(whisperModel.primaryPath)) {
                     try {
@@ -333,16 +384,36 @@ class SequentialAnalysisOrchestrator(
             }
 
             val currentClipsAfterWhisper = highlightDao.getForProject(project.id).map { it.toDomain() }
+            val llmRefinedClips = run {
+                val textLlm = modelManager.findActiveModelPath(ModelRole.TEXT_LLM)
+                if (!vlmLoaded && textLlm != null && currentClipsAfterWhisper.isNotEmpty()) {
+                    report("Stage 4: Selective AI", 79, "Refining hooks & explanations with Qwen2.5…")
+                    currentClipsAfterWhisper.mapIndexed { idx, clip ->
+                        if (idx >= 6 || clip.transcriptExcerpt.startsWith("[")) clip
+                        else {
+                            val reply = mediaPipeGenAiEngine.generateWithQwen25(
+                                modelPath = textLlm.primaryPath,
+                                systemPrompt = "Write 1 concise sentence explaining why this clip is interesting based strictly on the transcript.",
+                                userPrompt = clip.transcriptExcerpt.take(500),
+                                maxTokens = 80
+                            )
+                            if (!reply.isNullOrBlank()) clip.copy(reason = reply.trim()) else clip
+                        }
+                    }
+                } else {
+                    currentClipsAfterWhisper
+                }
+            }
             val vlmRefinedClips = try {
                 if (vlmLoaded) {
                     highlightEngine.refineTopClipsWithVlm(
-                        clips = currentClipsAfterWhisper,
+                        clips = llmRefinedClips,
                         clippingMode = project.clippingMode,
                         weights = weights,
                         sampleRgbForWindow = { s, e -> sampleWindowFramesRgb(uri, s, e) }
                     )
                 } else {
-                    currentClipsAfterWhisper
+                    llmRefinedClips
                 }
             } finally {
                 if (vlmLoaded) VlmNativeBridge.unload()

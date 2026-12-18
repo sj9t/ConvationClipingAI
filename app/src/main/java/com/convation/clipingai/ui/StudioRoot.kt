@@ -303,6 +303,8 @@ fun StudioRoot(viewModel: MainViewModel) {
                             videoSummary = uiState.youtubeSummary,
                             analysisProgress = uiState.analysisProgress,
                             onFetchMetadata = viewModel::fetchYouTubeMetadata,
+                            onInspectPermittedYtDlp = viewModel::inspectPermittedMediaWithYtDlp,
+                            onImportPermittedYtDlp = viewModel::importPermittedMediaWithYtDlp,
                             onAttachLocalVideo = launchVideoPicker,
                             onAttachAuthorizedStreamUrl = viewModel::attachAuthorizedYouTubeStream,
                             onApplyShortsPreset = viewModel::applyYouTubeShortsPreset,
@@ -440,6 +442,7 @@ fun StudioRoot(viewModel: MainViewModel) {
                     composable(AppDestination.MODELS.route) {
                         ModelsScreen(
                             capabilities = uiState.deviceCapabilities,
+                            recommendedPlan = uiState.recommendedModelPlan,
                             installedModels = uiState.installedModels,
                             downloadProgress = uiState.downloadProgress,
                             compatibilityResults = uiState.compatibilityResults,

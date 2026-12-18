@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -25,7 +27,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,7 +42,9 @@ import com.convation.clipingai.data.ai.ModelDownloadProgress
 import com.convation.clipingai.data.local.InstalledModelEntity
 import com.convation.clipingai.domain.model.AiModelSpec
 import com.convation.clipingai.domain.model.DeviceCapabilities
+import com.convation.clipingai.domain.model.LicenseRegistry
 import com.convation.clipingai.domain.model.ModelCatalog
+import com.convation.clipingai.domain.util.RecommendedModelPlan
 import com.convation.clipingai.domain.util.VideoFormatters
 import com.convation.clipingai.ui.components.StatusChip
 import com.convation.clipingai.ui.theme.StudioColors
@@ -44,6 +53,7 @@ import java.util.Locale
 @Composable
 fun ModelsScreen(
     capabilities: DeviceCapabilities?,
+    recommendedPlan: RecommendedModelPlan?,
     installedModels: Map<String, InstalledModelEntity>,
     downloadProgress: ModelDownloadProgress?,
     compatibilityResults: Map<String, ModelCompatibilityResult>,
@@ -55,6 +65,8 @@ fun ModelsScreen(
     onTestCompatibility: (AiModelSpec) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showLicenseRegistry by remember { mutableStateOf(false) }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -73,8 +85,30 @@ fun ModelsScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                OutlinedButton(onClick = onRefreshCapabilities) {
-                    Text("Refresh")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { showLicenseRegistry = true }) {
+                        Text("Licenses")
+                    }
+                    OutlinedButton(onClick = onRefreshCapabilities) {
+                        Text("Refresh")
+                    }
+                }
+            }
+        }
+
+        if (recommendedPlan != null) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(StudioColors.Surface)
+                        .border(1.dp, StudioColors.SurfaceBorder, RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("Automatic Model Selection Plan", style = MaterialTheme.typography.titleSmall)
+                    Text(recommendedPlan.rationale, style = MaterialTheme.typography.bodySmall, color = StudioColors.AccentCyan)
                 }
             }
         }
@@ -220,6 +254,35 @@ fun ModelsScreen(
                 }
             }
         }
+    }
+
+    if (showLicenseRegistry) {
+        AlertDialog(
+            onDismissRequest = { showLicenseRegistry = false },
+            title = { Text("Third-Party License Registry") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.height(380.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(LicenseRegistry.entries, key = { it.name }) { item ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${item.name} (${item.version})", style = MaterialTheme.typography.titleSmall)
+                            Text("${item.category} • License: ${item.license} • Author: ${item.author}", style = MaterialTheme.typography.bodySmall, color = StudioColors.AccentCyan)
+                            Text("Source: ${item.sourceUrl}", style = MaterialTheme.typography.bodySmall)
+                            Text("Attribution: ${item.attributionRequirement}", style = MaterialTheme.typography.bodySmall)
+                            Text("Redistribution: ${item.redistributionNote}", style = MaterialTheme.typography.bodySmall)
+                            Text("Commercial: ${item.commercialUseNote}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLicenseRegistry = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 

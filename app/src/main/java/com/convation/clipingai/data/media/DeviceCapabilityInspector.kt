@@ -4,8 +4,11 @@ import android.app.ActivityManager
 import android.content.Context
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
 import com.convation.clipingai.domain.model.DeviceCapabilities
+import com.convation.clipingai.domain.util.DeviceRuntimeCondition
 import com.convation.clipingai.domain.util.VideoFormatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,6 +50,25 @@ class DeviceCapabilityInspector(private val context: Context) {
                 totalRamBytes = memoryInfo.totalMem,
                 isLowMemoryDevice = memoryInfo.lowMemory
             )
+        )
+    }
+
+    fun inspectRuntimeCondition(): DeviceRuntimeCondition {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val batteryPct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: 80
+        val charging = bm?.isCharging ?: false
+        val powerSave = pm?.isPowerSaveMode ?: false
+        val thermalHot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
+            pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
+        } else {
+            false
+        }
+        return DeviceRuntimeCondition(
+            batteryPercent = batteryPct,
+            isCharging = charging,
+            isPowerSaveOrHighThermal = powerSave || thermalHot,
+            cpuCores = Runtime.getRuntime().availableProcessors()
         )
     }
 
