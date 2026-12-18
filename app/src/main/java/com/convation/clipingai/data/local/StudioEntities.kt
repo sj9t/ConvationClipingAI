@@ -8,6 +8,7 @@ import com.convation.clipingai.domain.model.FactorBreakdown
 import com.convation.clipingai.domain.model.GeneratedHooks
 import com.convation.clipingai.domain.model.HighlightCategory
 import com.convation.clipingai.domain.model.HighlightClip
+import com.convation.clipingai.domain.model.RefinementStage
 import com.convation.clipingai.domain.model.TranscriptSegment
 import com.convation.clipingai.domain.model.WordTiming
 import kotlinx.serialization.encodeToString
@@ -88,6 +89,9 @@ data class HighlightClipEntity(
     val transcriptExcerpt: String,
     val breakdownJson: String,
     val hooksJson: String,
+    val thumbnailPath: String? = null,
+    val refinementStage: String = RefinementStage.VERIFIED.name,
+    val qualityNotes: String = "OK",
     val isSelected: Boolean,
     val isRejected: Boolean,
     val exportedPath: String?
@@ -106,6 +110,10 @@ data class HighlightClipEntity(
             .getOrDefault(FactorBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
         hooks = runCatching { entityJson.decodeFromString<GeneratedHooks>(hooksJson) }
             .getOrDefault(GeneratedHooks()),
+        thumbnailPath = thumbnailPath,
+        refinementStage = runCatching { RefinementStage.valueOf(refinementStage) }
+            .getOrDefault(RefinementStage.VERIFIED),
+        qualityNotes = qualityNotes,
         isSelected = isSelected,
         isRejected = isRejected,
         exportedPath = exportedPath
@@ -123,6 +131,9 @@ data class HighlightClipEntity(
             transcriptExcerpt = clip.transcriptExcerpt,
             breakdownJson = entityJson.encodeToString(clip.breakdown),
             hooksJson = entityJson.encodeToString(clip.hooks),
+            thumbnailPath = clip.thumbnailPath,
+            refinementStage = clip.refinementStage.name,
+            qualityNotes = clip.qualityNotes,
             isSelected = clip.isSelected,
             isRejected = clip.isRejected,
             exportedPath = clip.exportedPath

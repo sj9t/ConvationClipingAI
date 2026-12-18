@@ -45,11 +45,28 @@ class AudioExtractor(private val context: Context) {
      */
     suspend fun extract16kMonoPcm(
         videoUri: Uri,
+        cacheKey: String? = null,
         onProgress: (Float) -> Unit = {}
     ): Result<ExtractedAudioResult> = withContext(Dispatchers.IO) {
         runCatching {
             val outDir = File(context.cacheDir, "audio_pcm").apply { mkdirs() }
-            val outFile = File(outDir, "pcm_${System.currentTimeMillis()}.raw")
+            val outFile = if (!cacheKey.isNullOrBlank()) {
+                File(outDir, "pcm_${cacheKey}.raw")
+            } else {
+                File(outDir, "pcm_${System.currentTimeMillis()}.raw")
+            }
+
+            if (!cacheKey.isNullOrBlank() && outFile.exists() && outFile.length() > 32_000L) {
+                val samples = outFile.length() / 2L
+                val windows = analyzeAcousticWindows(outFile)
+                onProgress(1f)
+                return@runCatching ExtractedAudioResult(
+                    pcmFile = outFile,
+                    totalSamples16k = samples,
+                    durationMs = (samples * 1000L) / TARGET_SAMPLE_RATE,
+                    acousticWindows = windows
+                )
+            }
 
             val extractor = MediaExtractor()
             var codec: MediaCodec? = null

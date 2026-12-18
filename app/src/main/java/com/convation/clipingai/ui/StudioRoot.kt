@@ -307,7 +307,8 @@ fun StudioRoot(viewModel: MainViewModel) {
                             onAttachAuthorizedStreamUrl = viewModel::attachAuthorizedYouTubeStream,
                             onApplyShortsPreset = viewModel::applyYouTubeShortsPreset,
                             onStartAnalysis = {
-                                viewModel.startAiAnalysis { navigateTo(AppDestination.MOMENT_FINDER) }
+                                viewModel.startAiAnalysis()
+                                navigateTo(AppDestination.MOMENT_FINDER)
                             },
                             onOpenMomentFinder = { navigateTo(AppDestination.MOMENT_FINDER) },
                             onOpenClipInEditor = { clip ->
@@ -350,7 +351,8 @@ fun StudioRoot(viewModel: MainViewModel) {
                             onSetDurationPreset = viewModel::setDurationPreset,
                             onSetCustomDurationSec = viewModel::setCustomDurationSec,
                             onStartAnalysis = {
-                                viewModel.startAiAnalysis { navigateTo(AppDestination.MOMENT_FINDER) }
+                                viewModel.startAiAnalysis()
+                                navigateTo(AppDestination.MOMENT_FINDER)
                             },
                             onCancelAnalysis = viewModel::cancelAiAnalysis,
                             onUpdateTranscriptSegment = viewModel::updateTranscriptSegmentText,
@@ -362,13 +364,16 @@ fun StudioRoot(viewModel: MainViewModel) {
                         MomentFinderScreen(
                             project = uiState.selectedProject,
                             highlights = uiState.highlights,
-                            isAnalyzing = uiState.analysisProgress.isRunning,
+                            analysisProgress = uiState.analysisProgress,
+                            benchmarks = uiState.stageBenchmarks,
                             onRegenerateHighlights = {
                                 viewModel.startAiAnalysis()
                             },
                             onToggleSelect = viewModel::toggleHighlightSelected,
                             onReject = viewModel::rejectHighlight,
                             onAdjustBounds = viewModel::adjustHighlightBounds,
+                            onRegenerateSingleClip = viewModel::regenerateSingleClip,
+                            onFastExtractClip = viewModel::extractClipFastStreamCopy,
                             onRegenerateHooks = viewModel::regenerateHooksForClip,
                             onOpenInEditor = { clip ->
                                 viewModel.loadSingleClipIntoEditor(clip) {

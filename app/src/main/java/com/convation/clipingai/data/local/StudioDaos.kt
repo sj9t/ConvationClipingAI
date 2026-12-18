@@ -35,6 +35,15 @@ interface HighlightDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(clips: List<HighlightClipEntity>): List<Long>
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(clip: HighlightClipEntity): Long
+
+    @Query("UPDATE highlight_clips SET thumbnailPath = :path WHERE id = :clipId")
+    suspend fun updateThumbnailPath(clipId: Long, path: String)
+
+    @Query("DELETE FROM highlight_clips WHERE id = :clipId")
+    suspend fun deleteById(clipId: Long)
+
     @Query("UPDATE highlight_clips SET isSelected = :selected WHERE id = :clipId")
     suspend fun setSelected(clipId: Long, selected: Boolean)
 

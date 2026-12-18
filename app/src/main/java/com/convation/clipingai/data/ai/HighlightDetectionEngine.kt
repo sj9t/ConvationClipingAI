@@ -367,6 +367,56 @@ class HighlightDetectionEngine(
         }
     }
 
+    fun refineTopClipsWithVlm(
+        clips: List<HighlightClip>,
+        clippingMode: ClippingMode,
+        weights: HighlightWeights,
+        sampleRgbForWindow: (Long, Long) -> Triple<ByteArray, IntArray, IntArray>?
+    ): List<HighlightClip> {
+        val sorted = clips.sortedByDescending { it.score }
+        return sorted.mapIndexed { idx, clip ->
+            if (idx >= 8) return@mapIndexed clip
+            val bundle = CandidateBundle(
+                startMs = clip.startMs,
+                endMs = clip.endMs,
+                excerpt = clip.transcriptExcerpt,
+                audioScore = clip.breakdown.audio,
+                visualScore = clip.breakdown.visual,
+                sceneScore = clip.breakdown.scene,
+                semanticScore = clip.breakdown.semantic,
+                emotionScore = clip.breakdown.emotion,
+                standaloneScore = clip.breakdown.standalone,
+                hookScore = clip.breakdown.hook,
+                preliminaryScore = clip.score.toDouble(),
+                category = clip.category,
+                reason = clip.reason
+            )
+            val vlm = evaluateWithVlm(bundle, clippingMode, sampleRgbForWindow(clip.startMs, clip.endMs))
+                ?: return@mapIndexed clip
+            val updatedScore = weights.computeScore(
+                semantic = vlm.semantic,
+                emotion = vlm.emotion,
+                audio = clip.breakdown.audio,
+                visual = clip.breakdown.visual,
+                standalone = vlm.standalone,
+                hook = vlm.hook,
+                scene = clip.breakdown.scene
+            ).roundToInt().coerceIn(0, 100)
+            val cat = runCatching { HighlightCategory.valueOf(vlm.category) }.getOrDefault(clip.category)
+            clip.copy(
+                score = updatedScore,
+                category = cat,
+                reason = vlm.reason.ifBlank { clip.reason },
+                breakdown = clip.breakdown.copy(
+                    semantic = vlm.semantic,
+                    emotion = vlm.emotion,
+                    standalone = vlm.standalone,
+                    hook = vlm.hook
+                )
+            )
+        }
+    }
+
     private fun evaluateWithVlm(
         bundle: CandidateBundle,
         mode: ClippingMode,

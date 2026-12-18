@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -26,6 +28,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -39,14 +42,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.convation.clipingai.data.ai.AnalysisProgressState
 import com.convation.clipingai.domain.model.HighlightClip
+import com.convation.clipingai.domain.model.RefinementStage
+import com.convation.clipingai.domain.model.StageBenchmarkMetrics
 import com.convation.clipingai.domain.model.VideoProject
 import com.convation.clipingai.domain.util.VideoFormatters
 import com.convation.clipingai.ui.components.StatusChip
 import com.convation.clipingai.ui.components.VideoPlayerPanel
 import com.convation.clipingai.ui.theme.StudioColors
+import java.io.File
 
 private enum class HighlightSort(val label: String) {
     SCORE("AI Score"),
@@ -57,11 +66,14 @@ private enum class HighlightSort(val label: String) {
 fun MomentFinderScreen(
     project: VideoProject?,
     highlights: List<HighlightClip>,
-    isAnalyzing: Boolean,
+    analysisProgress: AnalysisProgressState,
+    benchmarks: StageBenchmarkMetrics?,
     onRegenerateHighlights: () -> Unit,
     onToggleSelect: (HighlightClip) -> Unit,
     onReject: (HighlightClip) -> Unit,
     onAdjustBounds: (HighlightClip, Long, Long) -> Unit,
+    onRegenerateSingleClip: (HighlightClip) -> Unit,
+    onFastExtractClip: (HighlightClip) -> Unit,
     onRegenerateHooks: (HighlightClip) -> Unit,
     onOpenInEditor: (HighlightClip) -> Unit,
     onSendSelectedToEditor: () -> Unit,
@@ -112,12 +124,50 @@ fun MomentFinderScreen(
                 }
                 OutlinedButton(
                     onClick = onRegenerateHighlights,
-                    enabled = !isAnalyzing
+                    enabled = !analysisProgress.isRunning
                 ) {
                     Icon(Icons.Outlined.Refresh, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Regenerate")
                 }
+            }
+        }
+
+        if (analysisProgress.isRunning) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(StudioColors.Surface)
+                        .border(1.dp, StudioColors.SurfaceBorder, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${analysisProgress.stageName} (${analysisProgress.progressPercent}%)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioColors.AccentCyan
+                    )
+                    LinearProgressIndicator(
+                        progress = { (analysisProgress.progressPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = analysisProgress.detail,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+
+        if (benchmarks != null && benchmarks.totalMs > 0L) {
+            item {
+                Text(
+                    text = "Benchmarks • Scan ${benchmarks.stage1ScanMs}ms | Candidates ${benchmarks.stage2CandidatesMs}ms | Rank ${benchmarks.stage3RankMs}ms | Selective AI ${benchmarks.stage4SelectiveAiMs}ms | Thumbs ${benchmarks.stage5ThumbsMs}ms | Quality ${benchmarks.stage6QualityMs}ms (Total ${benchmarks.totalMs / 1000.0}s)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioColors.AccentCyan
+                )
             }
         }
 
@@ -188,6 +238,8 @@ fun MomentFinderScreen(
                     onToggleSelect = { onToggleSelect(clip) },
                     onReject = { onReject(clip) },
                     onAdjustBounds = { ds, de -> onAdjustBounds(clip, ds, de) },
+                    onRegenerateClip = { onRegenerateSingleClip(clip) },
+                    onFastExtract = { onFastExtractClip(clip) },
                     onRegenerateHooks = { onRegenerateHooks(clip) },
                     onOpenInEditor = { onOpenInEditor(clip) }
                 )
@@ -203,6 +255,8 @@ private fun HighlightCard(
     onToggleSelect: () -> Unit,
     onReject: () -> Unit,
     onAdjustBounds: (Long, Long) -> Unit,
+    onRegenerateClip: () -> Unit,
+    onFastExtract: () -> Unit,
     onRegenerateHooks: () -> Unit,
     onOpenInEditor: () -> Unit
 ) {
@@ -224,8 +278,19 @@ private fun HighlightCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Checkbox(checked = clip.isSelected, onCheckedChange = { onToggleSelect() })
+                if (!clip.thumbnailPath.isNullOrBlank()) {
+                    AsyncImage(
+                        model = File(clip.thumbnailPath),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(width = 72.dp, height = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 Column {
                     Text(
                         text = "${VideoFormatters.formatDuration(clip.startMs)} – ${VideoFormatters.formatDuration(clip.endMs)} (${clip.durationMs / 1000}s)",
@@ -233,7 +298,14 @@ private fun HighlightCard(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusChip(text = "${clip.score}/100", tint = StudioColors.Success)
-                        StatusChip(text = clip.category.displayName, tint = StudioColors.AccentCyan)
+                        StatusChip(
+                            text = clip.refinementStage.label,
+                            tint = when (clip.refinementStage) {
+                                RefinementStage.PRELIMINARY -> StudioColors.Warning
+                                RefinementStage.SELECTIVE_AI -> StudioColors.AccentCyan
+                                RefinementStage.VERIFIED -> StudioColors.Primary
+                            }
+                        )
                     }
                 }
             }
@@ -248,6 +320,11 @@ private fun HighlightCard(
             }
         }
 
+        Text(
+            text = "${clip.category.displayName} • Quality: ${clip.qualityNotes}",
+            style = MaterialTheme.typography.bodySmall,
+            color = StudioColors.AccentCyan
+        )
         Text(text = clip.reason, style = MaterialTheme.typography.bodySmall, color = StudioColors.TextPrimary)
         Text(
             text = "\"${clip.transcriptExcerpt}\"",
@@ -256,37 +333,8 @@ private fun HighlightCard(
             overflow = TextOverflow.Ellipsis
         )
 
-        Text(
-            text = "Factors • Sem ${clip.breakdown.semantic.toInt()} | Emo ${clip.breakdown.emotion.toInt()} | Aud ${clip.breakdown.audio.toInt()} | Vis ${clip.breakdown.visual.toInt()} | Ctx ${clip.breakdown.standalone.toInt()} | Hook ${clip.breakdown.hook.toInt()}",
-            style = MaterialTheme.typography.bodySmall
-        )
-
-        if (clip.hooks.openingHooks.isNotEmpty() || clip.hooks.videoTitles.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(StudioColors.SurfaceElevated)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = "Hook: ${clip.hooks.openingHooks.firstOrNull().orEmpty()}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StudioColors.AccentCyan
-                )
-                Text(
-                    text = "Shorts Title: ${clip.hooks.youtubeShortsTitle}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StudioColors.TextPrimary
-                )
-                if (clip.hooks.hashtags.isNotEmpty()) {
-                    Text(
-                        text = clip.hooks.hashtags.joinToString(" "),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
+        if (!clip.exportedPath.isNullOrBlank()) {
+            StatusChip(text = "Fast-Cut Exported", tint = StudioColors.Success)
         }
 
         Row(
@@ -294,23 +342,31 @@ private fun HighlightCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { onAdjustBounds(-1000L, 0L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text("-1s Start")
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                TextButton(onClick = { onAdjustBounds(-1000L, 0L) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("-1s In")
                 }
-                TextButton(onClick = { onAdjustBounds(1000L, 0L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text("+1s Start")
+                TextButton(onClick = { onAdjustBounds(1000L, 0L) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("+1s In")
                 }
-                TextButton(onClick = { onAdjustBounds(0L, 1000L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text("+1s End")
+                TextButton(onClick = { onAdjustBounds(0L, 1000L) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("+1s Out")
+                }
+                TextButton(onClick = onRegenerateClip, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("Refine")
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onRegenerateHooks, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                TextButton(onClick = onRegenerateHooks, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Text("Hooks")
                 }
-                OutlinedButton(onClick = onOpenInEditor, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                OutlinedButton(onClick = onFastExtract, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text("Fast Cut")
+                }
+                OutlinedButton(onClick = onOpenInEditor, contentPadding = PaddingValues(horizontal = 8.dp)) {
                     Text("Edit")
                 }
             }

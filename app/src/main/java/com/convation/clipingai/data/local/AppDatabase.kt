@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         HighlightClipEntity::class,
         InstalledModelEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {

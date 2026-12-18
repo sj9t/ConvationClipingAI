@@ -176,6 +176,12 @@ class ModelManagerRepository(
         return installed.firstOrNull { it.isActiveForRole } ?: installed.firstOrNull()
     }
 
+    suspend fun findPreferredFastWhisperModel(): InstalledModelEntity? {
+        val tiny = modelInstallDao.getById("whisper_tiny_q8")
+        if (tiny != null && File(tiny.primaryPath).exists()) return tiny
+        return findActiveModelPath(ModelRole.SPEECH_ASR)
+    }
+
     private fun downloadSingleFile(
         modelId: String,
         url: String,

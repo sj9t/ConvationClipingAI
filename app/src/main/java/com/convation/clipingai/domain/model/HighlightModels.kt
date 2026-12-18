@@ -27,6 +27,12 @@ enum class DurationPreset(val label: String, val targetSeconds: Int?) {
     CUSTOM("Custom", null)
 }
 
+enum class RefinementStage(val label: String) {
+    PRELIMINARY("Preliminary"),
+    SELECTIVE_AI("Refining AI"),
+    VERIFIED("Verified")
+}
+
 @Serializable
 data class FactorBreakdown(
     val semantic: Double,
@@ -48,6 +54,16 @@ data class GeneratedHooks(
     val instagramReelCaption: String = ""
 )
 
+data class StageBenchmarkMetrics(
+    val stage1ScanMs: Long = 0L,
+    val stage2CandidatesMs: Long = 0L,
+    val stage3RankMs: Long = 0L,
+    val stage4SelectiveAiMs: Long = 0L,
+    val stage5ThumbsMs: Long = 0L,
+    val stage6QualityMs: Long = 0L,
+    val totalMs: Long = 0L
+)
+
 data class HighlightClip(
     val id: Long = 0L,
     val projectId: Long,
@@ -59,6 +75,9 @@ data class HighlightClip(
     val transcriptExcerpt: String,
     val breakdown: FactorBreakdown,
     val hooks: GeneratedHooks = GeneratedHooks(),
+    val thumbnailPath: String? = null,
+    val refinementStage: RefinementStage = RefinementStage.VERIFIED,
+    val qualityNotes: String = "OK",
     val isSelected: Boolean = true,
     val isRejected: Boolean = false,
     val exportedPath: String? = null

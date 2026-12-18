@@ -9,28 +9,40 @@ import com.convation.clipingai.data.local.HighlightDao
 import com.convation.clipingai.data.local.TranscriptDao
 import com.convation.clipingai.data.local.TranscriptSegmentEntity
 import com.convation.clipingai.domain.model.DurationPreset
+import com.convation.clipingai.domain.model.FactorBreakdown
+import com.convation.clipingai.domain.model.HighlightCategory
 import com.convation.clipingai.domain.model.HighlightClip
 import com.convation.clipingai.domain.model.HighlightWeights
 import com.convation.clipingai.domain.model.ModelRole
 import com.convation.clipingai.domain.model.ProcessingMode
+import com.convation.clipingai.domain.model.RefinementStage
+import com.convation.clipingai.domain.model.StageBenchmarkMetrics
 import com.convation.clipingai.domain.model.TranscriptLanguage
 import com.convation.clipingai.domain.model.TranscriptSegment
 import com.convation.clipingai.domain.model.VideoProject
 import com.convation.clipingai.domain.model.WordTiming
+import com.convation.clipingai.domain.util.BoundaryRefiner
+import com.convation.clipingai.domain.util.ClipQualityChecker
+import com.convation.clipingai.domain.util.DuplicateSuppressor
 import com.convation.clipingai.domain.util.SubtitleFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.coroutines.coroutineContext
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class AnalysisProgressState(
     val isRunning: Boolean = false,
     val stageName: String = "",
     val progressPercent: Int = 0,
-    val detail: String = ""
+    val detail: String = "",
+    val benchmarks: StageBenchmarkMetrics? = null
 )
 
 data class AnalysisRunSummary(
@@ -40,7 +52,8 @@ data class AnalysisRunSummary(
     val usedVlm: Boolean,
     val usedYamnet: Boolean,
     val usedYuNet: Boolean,
-    val visualTelemetry: List<FrameVisualTelemetry>
+    val visualTelemetry: List<FrameVisualTelemetry>,
+    val benchmarks: StageBenchmarkMetrics
 )
 
 class SequentialAnalysisOrchestrator(
@@ -48,6 +61,8 @@ class SequentialAnalysisOrchestrator(
     private val audioExtractor: AudioExtractor,
     private val onnxRunner: OnnxModelRunner,
     private val highlightEngine: HighlightDetectionEngine,
+    private val hookTitleGenerator: HookTitleGenerator,
+    private val fastStreamCopier: FastStreamCopier,
     private val modelManager: ModelManagerRepository,
     private val transcriptDao: TranscriptDao,
     private val highlightDao: HighlightDao
@@ -62,8 +77,13 @@ class SequentialAnalysisOrchestrator(
     }
 
     /**
-     * Runs the complete multi-modal analysis sequentially so only one heavy AI model
-     * occupies RAM at any given moment (safe for 8GB Android devices).
+     * Progressive 6-stage clipping pipeline:
+     * 1. Instant Scan (parallel audio decode/silence + sparse keyframe sampling)
+     * 2. Candidate Generation (audio/visual spikes + deduplication)
+     * 3. Smart Ranking -> writes PRELIMINARY highlights immediately so user can preview/export right away
+     * 4. Selective AI -> runs Whisper Tiny (or active Whisper) ONLY on candidate windows + optional Qwen3-VL
+     * 5. Parallel Thumbnails & Immediate Stream-Copy Readiness
+     * 6. Quality Refinement (sentence/cut/sync/duplicate validation + stage benchmarks)
      */
     suspend fun analyzeProject(
         project: VideoProject,
@@ -74,108 +94,235 @@ class SequentialAnalysisOrchestrator(
         onProgress: (AnalysisProgressState) -> Unit
     ): Result<AnalysisRunSummary> = withContext(Dispatchers.Default) {
         cancelRequested = false
-        var pcmFile: File? = null
+        val pipelineStartMs = System.currentTimeMillis()
+        var currentBenchmarks = StageBenchmarkMetrics()
 
         fun report(stage: String, pct: Int, detail: String) {
-            onProgress(AnalysisProgressState(true, stage, pct, detail))
+            onProgress(AnalysisProgressState(true, stage, pct, detail, currentBenchmarks))
             StudioBackgroundService.updateProgress(context, "Analyzing ${project.title}", "$stage: $detail", pct)
         }
 
         runCatching {
             val uri = Uri.parse(project.sourceUri)
 
-            // 1. Audio extraction + acoustic signal profiling
-            report("Audio Extraction", 5, "Decoding 16kHz mono audio…")
-            var acousticWindows = emptyList<AcousticWindow>()
-            var totalSamples16k = 0L
-            var effectiveDurationMs = project.durationMs
+            // ==========================================================
+            // STAGE 1: INSTANT SCAN (Parallel Audio + Sparse Frame Scan)
+            // ==========================================================
+            val s1Start = System.currentTimeMillis()
+            report("Stage 1: Instant Scan", 8, "Scanning audio energy & video keyframes…")
 
-            if (project.hasAudio) {
-                val extracted = audioExtractor.extract16kMonoPcm(uri) { frac ->
-                    report("Audio Extraction", 5 + (frac * 15).toInt(), "Decoding audio ${(frac * 100).toInt()}%")
-                }.getOrThrow()
-                pcmFile = extracted.pcmFile
-                acousticWindows = extracted.acousticWindows
-                totalSamples16k = extracted.totalSamples16k
-                if (extracted.durationMs > 0L) {
-                    effectiveDurationMs = extracted.durationMs
-                }
-            }
-
-            if (cancelRequested || !coroutineContext.isActive) error("Analysis cancelled.")
-
-            // 2. Whisper.cpp offline transcription (chunked 5-minute windows, then unloaded)
-            val whisperModel = modelManager.findActiveModelPath(ModelRole.SPEECH_ASR)
-            var segments = emptyList<TranscriptSegment>()
-            var usedWhisper = false
-
-            if (whisperModel != null && pcmFile != null && totalSamples16k > 0L) {
-                report("Speech Transcription", 22, "Loading Whisper.cpp…")
-                if (WhisperNativeBridge.loadModel(whisperModel.primaryPath)) {
-                    try {
-                        usedWhisper = true
-                        segments = transcribeInChunks(
-                            projectId = project.id,
-                            pcmFile = pcmFile!!,
-                            totalSamples = totalSamples16k,
-                            language = language,
-                            onChunkProgress = { pct ->
-                                report("Speech Transcription", 24 + (pct * 0.28).toInt(), "Transcribing ($pct%)…")
-                            }
-                        )
-                        transcriptDao.deleteForProject(project.id)
-                        if (segments.isNotEmpty()) {
-                            transcriptDao.insertAll(segments.map { TranscriptSegmentEntity.fromDomain(it) })
-                        }
-                    } finally {
-                        // Crucial: release Whisper memory before loading ONNX or Qwen3-VL
-                        WhisperNativeBridge.unload()
-                    }
-                }
-            } else {
-                segments = transcriptDao.getForProject(project.id).map { it.toDomain() }
-            }
-
-            if (cancelRequested || !coroutineContext.isActive) error("Analysis cancelled.")
-
-            // 3. YAMNet audio event detection (if installed)
-            val yamnetModel = modelManager.findActiveModelPath(ModelRole.AUDIO_EVENTS)
-            var audioEvents = emptyList<AudioEventDetection>()
-            if (yamnetModel != null && pcmFile != null && effectiveDurationMs > 0L) {
-                report("Audio Events", 54, "Detecting laughter, applause & vocal spikes…")
-                audioEvents = onnxRunner.classifyAudioEvents(
-                    yamnetModelFile = File(yamnetModel.primaryPath),
-                    audioExtractor = audioExtractor,
-                    pcmFile = pcmFile!!,
-                    durationMs = effectiveDurationMs
-                )
-            }
-
-            if (cancelRequested || !coroutineContext.isActive) error("Analysis cancelled.")
-
-            // 4. Visual frame sampling + TransNetV2 scene boundaries + YuNet face tracking
-            report("Visual Analysis", 62, "Sampling video frames & detecting scenes/faces…")
             val transNetFile = modelManager.findActiveModelPath(ModelRole.SCENE_BOUNDARY)?.let { File(it.primaryPath) }
             val yuNetFile = modelManager.findActiveModelPath(ModelRole.FACE_TRACKING)?.let { File(it.primaryPath) }
-            val visualTelemetry = analyzeVisualFrames(
-                uri = uri,
+
+            val scanBundle = coroutineScope {
+                val audioDeferred = async(Dispatchers.IO) {
+                    if (!project.hasAudio) null
+                    else audioExtractor.extract16kMonoPcm(
+                        videoUri = uri,
+                        cacheKey = "proj_${project.id}"
+                    ) { frac ->
+                        report("Stage 1: Instant Scan", 8 + (frac * 14).toInt(), "Scanning audio ${(frac * 100).toInt()}%")
+                    }.getOrNull()
+                }
+                val visualDeferred = async(Dispatchers.Default) {
+                    analyzeVisualFrames(
+                        uri = uri,
+                        durationMs = project.durationMs,
+                        processingMode = project.processingMode,
+                        transNetFile = transNetFile,
+                        yuNetFile = yuNetFile
+                    )
+                }
+                audioDeferred.await() to visualDeferred.await()
+            }
+
+            val extractedAudio = scanBundle.first
+            val visualTelemetry = scanBundle.second
+            val pcmFile = extractedAudio?.pcmFile
+            val acousticWindows = extractedAudio?.acousticWindows.orEmpty()
+            val effectiveDurationMs = maxOf(project.durationMs, extractedAudio?.durationMs ?: 0L, 1_000L)
+
+            val yamnetModel = modelManager.findActiveModelPath(ModelRole.AUDIO_EVENTS)
+            val audioEvents = if (yamnetModel != null && pcmFile != null) {
+                onnxRunner.classifyAudioEvents(
+                    yamnetModelFile = File(yamnetModel.primaryPath),
+                    audioExtractor = audioExtractor,
+                    pcmFile = pcmFile,
+                    durationMs = effectiveDurationMs
+                )
+            } else {
+                emptyList()
+            }
+
+            val s1Ms = System.currentTimeMillis() - s1Start
+            currentBenchmarks = currentBenchmarks.copy(stage1ScanMs = s1Ms)
+            if (cancelRequested || !coroutineContext.isActive) error("Analysis cancelled.")
+
+            // ==========================================================
+            // STAGE 2: CANDIDATE GENERATION (Fast Multi-Signal Windows)
+            // ==========================================================
+            val s2Start = System.currentTimeMillis()
+            report("Stage 2: Candidate Generation", 28, "Detecting speech, energy & scene candidates…")
+
+            val rawCandidates = generateFastCandidates(
                 durationMs = effectiveDurationMs,
-                processingMode = project.processingMode,
-                transNetFile = transNetFile,
-                yuNetFile = yuNetFile
+                acousticWindows = acousticWindows,
+                audioEvents = audioEvents,
+                visualTelemetry = visualTelemetry
+            )
+
+            val s2Ms = System.currentTimeMillis() - s2Start
+            currentBenchmarks = currentBenchmarks.copy(stage2CandidatesMs = s2Ms)
+            if (cancelRequested || !coroutineContext.isActive) error("Analysis cancelled.")
+
+            // ==========================================================
+            // STAGE 3: SMART RANKING (Publish Preliminary Highlights Now!)
+            // ==========================================================
+            val s3Start = System.currentTimeMillis()
+            report("Stage 3: Smart Ranking", 38, "Ranking top moments for instant preview…")
+
+            val preliminaryRanked = rankPreliminaryCandidates(
+                projectId = project.id,
+                clippingMode = project.clippingMode,
+                weights = weights,
+                candidates = rawCandidates,
+                acousticWindows = acousticWindows,
+                audioEvents = audioEvents,
+                visualTelemetry = visualTelemetry
+            )
+
+            // Publish preliminary highlights to Room IMMEDIATELY so Moment Finder populates right away!
+            highlightDao.deleteForProject(project.id)
+            val insertedIds = if (preliminaryRanked.isNotEmpty()) {
+                highlightDao.insertAll(preliminaryRanked.map { HighlightClipEntity.fromDomain(it) })
+            } else {
+                emptyList()
+            }
+            val preliminaryWithIds = preliminaryRanked.zip(insertedIds) { clip, id -> clip.copy(id = id) }
+
+            val s3Ms = System.currentTimeMillis() - s3Start
+            currentBenchmarks = currentBenchmarks.copy(stage3RankMs = s3Ms)
+            report(
+                "Stage 3: Preliminary Ready",
+                45,
+                "${preliminaryWithIds.size} preliminary highlights ready to preview/export while AI refines…"
             )
 
             if (cancelRequested || !coroutineContext.isActive) error("Analysis cancelled.")
 
-            // 5. Optional Qwen3-VL-2B-Instruct sequential multimodal evaluation
+            // ==========================================================
+            // STAGE 4: SELECTIVE AI (Whisper Tiny ONLY on Candidate Windows + Optional VLM)
+            // ==========================================================
+            val s4Start = System.currentTimeMillis()
+            val whisperModel = modelManager.findPreferredFastWhisperModel()
+                ?: modelManager.findActiveModelPath(ModelRole.SPEECH_ASR)
+
+            var usedWhisper = false
+            val allSelectiveSegments = mutableListOf<TranscriptSegment>()
+
+            if (whisperModel != null && pcmFile != null && preliminaryWithIds.isNotEmpty()) {
+                report("Stage 4: Selective AI", 52, "Loading fast Whisper model for selected moments…")
+                if (WhisperNativeBridge.loadModel(whisperModel.primaryPath)) {
+                    try {
+                        usedWhisper = true
+                        var segCounter = 0
+                        val targetCount = preliminaryWithIds.size
+                        preliminaryWithIds.forEachIndexed { idx, prelim ->
+                            if (cancelRequested || !coroutineContext.isActive) return@forEachIndexed
+                            val winStart = (prelim.startMs - 4_000L).coerceAtLeast(0L)
+                            val winEnd = (prelim.endMs + 4_000L).coerceAtMost(effectiveDurationMs)
+                            val startSample = (winStart * AudioExtractor.TARGET_SAMPLE_RATE) / 1000L
+                            val sampleCount = (((winEnd - winStart) * AudioExtractor.TARGET_SAMPLE_RATE) / 1000L)
+                                .toInt()
+                                .coerceAtMost(AudioExtractor.TARGET_SAMPLE_RATE * 120)
+
+                            val pcm = audioExtractor.readFloatWindow(pcmFile, startSample, sampleCount)
+                            if (pcm.isNotEmpty()) {
+                                val pct = 52 + ((idx + 1) * 20) / targetCount.coerceAtLeast(1)
+                                report("Stage 4: Selective AI", pct, "Transcribing moment ${idx + 1}/$targetCount…")
+
+                                val nativeSegs = WhisperNativeBridge.transcribe(
+                                    pcm = pcm,
+                                    language = language.whisperCode,
+                                    initialPrompt = language.initialPrompt,
+                                    threads = 4,
+                                    listener = null
+                                )
+
+                                val windowSegments = nativeSegs.mapNotNull { s ->
+                                    val cleaned = SubtitleFormatter.cleanAndPunctuate(s.text)
+                                    if (cleaned.isBlank()) null
+                                    else TranscriptSegment(
+                                        projectId = project.id,
+                                        segmentIndex = segCounter++,
+                                        startMs = winStart + s.startMs,
+                                        endMs = winStart + s.endMs,
+                                        text = cleaned,
+                                        language = language.whisperCode,
+                                        words = s.words.map { w ->
+                                            WordTiming(
+                                                text = w.text.trim(),
+                                                startMs = winStart + w.startMs,
+                                                endMs = winStart + w.endMs,
+                                                probability = w.prob
+                                            )
+                                        }.filter { it.text.isNotEmpty() }
+                                    )
+                                }
+                                allSelectiveSegments.addAll(windowSegments)
+
+                                // Immediately refine this clip's boundary & excerpt in Room!
+                                val (refinedStart, refinedEnd) = BoundaryRefiner.refineWindow(
+                                    anchorStartMs = prelim.startMs,
+                                    anchorEndMs = prelim.endMs,
+                                    videoDurationMs = effectiveDurationMs,
+                                    segments = windowSegments,
+                                    durationPreset = durationPreset,
+                                    customDurationSec = customDurationSec
+                                )
+                                val excerpt = windowSegments
+                                    .filter { it.endMs >= refinedStart && it.startMs <= refinedEnd }
+                                    .joinToString(" ") { it.text }
+                                    .trim()
+                                    .ifBlank { prelim.transcriptExcerpt }
+
+                                val updatedHooks = hookTitleGenerator.generate(
+                                    transcript = excerpt,
+                                    category = prelim.category,
+                                    clippingMode = project.clippingMode,
+                                    useLoadedVlm = false
+                                )
+
+                                val updatedClip = prelim.copy(
+                                    startMs = refinedStart,
+                                    endMs = refinedEnd,
+                                    transcriptExcerpt = excerpt,
+                                    hooks = updatedHooks,
+                                    refinementStage = RefinementStage.SELECTIVE_AI
+                                )
+                                highlightDao.upsert(HighlightClipEntity.fromDomain(updatedClip))
+                            }
+                        }
+
+                        if (allSelectiveSegments.isNotEmpty()) {
+                            transcriptDao.deleteForProject(project.id)
+                            transcriptDao.insertAll(allSelectiveSegments.map { TranscriptSegmentEntity.fromDomain(it) })
+                        }
+                    } finally {
+                        WhisperNativeBridge.unload()
+                    }
+                }
+            }
+
+            // Optional sequential Qwen3-VL contextual refinement on top candidates in Balanced/Quality modes
             val vlmModel = if (project.processingMode != ProcessingMode.LITE) {
                 modelManager.findActiveModelPath(ModelRole.VISION_LANGUAGE)
             } else {
                 null
             }
             var vlmLoaded = false
-            if (vlmModel != null) {
-                report("Multimodal Understanding", 78, "Loading Qwen3-VL-2B-Instruct…")
+            if (vlmModel != null && preliminaryWithIds.isNotEmpty()) {
+                report("Stage 4: Selective AI", 76, "Refining top moments with Qwen3-VL…")
                 VlmNativeBridge.init(context.applicationInfo.nativeLibraryDir)
                 vlmLoaded = VlmNativeBridge.loadModel(
                     modelPath = vlmModel.primaryPath,
@@ -185,109 +332,276 @@ class SequentialAnalysisOrchestrator(
                 )
             }
 
-            val highlights: List<HighlightClip>
-            try {
-                report("Highlight Scoring", 88, "Scoring & refining clip boundaries…")
-                highlights = highlightEngine.detectHighlights(
-                    projectId = project.id,
-                    videoDurationMs = effectiveDurationMs,
-                    clippingMode = project.clippingMode,
-                    durationPreset = durationPreset,
-                    customDurationSec = customDurationSec,
-                    weights = weights,
-                    segments = segments,
-                    acousticWindows = acousticWindows,
-                    audioEvents = audioEvents,
-                    visualTelemetry = visualTelemetry,
-                    vlmEnabled = vlmLoaded,
-                    sampleRgbForWindow = { startMs, endMs ->
-                        sampleWindowFramesRgb(uri, startMs, endMs)
-                    }
-                )
-            } finally {
+            val currentClipsAfterWhisper = highlightDao.getForProject(project.id).map { it.toDomain() }
+            val vlmRefinedClips = try {
                 if (vlmLoaded) {
-                    VlmNativeBridge.unload()
+                    highlightEngine.refineTopClipsWithVlm(
+                        clips = currentClipsAfterWhisper,
+                        clippingMode = project.clippingMode,
+                        weights = weights,
+                        sampleRgbForWindow = { s, e -> sampleWindowFramesRgb(uri, s, e) }
+                    )
+                } else {
+                    currentClipsAfterWhisper
                 }
+            } finally {
+                if (vlmLoaded) VlmNativeBridge.unload()
             }
+
+            val s4Ms = System.currentTimeMillis() - s4Start
+            currentBenchmarks = currentBenchmarks.copy(stage4SelectiveAiMs = s4Ms)
+
+            // ==========================================================
+            // STAGE 5: PARALLEL THUMBNAIL GENERATION
+            // ==========================================================
+            val s5Start = System.currentTimeMillis()
+            report("Stage 5: Thumbnails", 86, "Generating highlight thumbnails in parallel…")
+
+            val thumbMap = fastStreamCopier.generateHighlightThumbnailsParallel(
+                sourceUri = uri,
+                projectId = project.id,
+                clipMidpointsMs = vlmRefinedClips.map { it.id to ((it.startMs + it.endMs) / 2L) }
+            )
+
+            val s5Ms = System.currentTimeMillis() - s5Start
+            currentBenchmarks = currentBenchmarks.copy(stage5ThumbsMs = s5Ms)
+
+            // ==========================================================
+            // STAGE 6: QUALITY REFINEMENT & BENCHMARKING
+            // ==========================================================
+            val s6Start = System.currentTimeMillis()
+            report("Stage 6: Quality Check", 94, "Checking sentence completeness, cuts & duplicates…")
+
+            val deduplicated = DuplicateSuppressor.suppressDuplicates(
+                vlmRefinedClips.map { clip ->
+                    val segsInClip = allSelectiveSegments.filter { it.endMs >= clip.startMs && it.startMs <= clip.endMs }
+                    val report = ClipQualityChecker.inspect(clip, segsInClip)
+                    clip.copy(
+                        thumbnailPath = thumbMap[clip.id] ?: clip.thumbnailPath,
+                        refinementStage = RefinementStage.VERIFIED,
+                        qualityNotes = report.summary
+                    )
+                },
+                maxClips = 20
+            )
 
             highlightDao.deleteForProject(project.id)
-            if (highlights.isNotEmpty()) {
-                highlightDao.insertAll(highlights.map { HighlightClipEntity.fromDomain(it) })
+            if (deduplicated.isNotEmpty()) {
+                highlightDao.insertAll(deduplicated.map { HighlightClipEntity.fromDomain(it) })
             }
 
-            report("Complete", 100, "Found ${highlights.size} highlight clips.")
+            val s6Ms = System.currentTimeMillis() - s6Start
+            val totalMs = System.currentTimeMillis() - pipelineStartMs
+            currentBenchmarks = currentBenchmarks.copy(stage6QualityMs = s6Ms, totalMs = totalMs)
+
+            report("Complete", 100, "${deduplicated.size} verified highlights ready in ${totalMs / 1000}s.")
             AnalysisRunSummary(
-                segmentsCount = segments.size,
-                highlightsCount = highlights.size,
+                segmentsCount = allSelectiveSegments.size,
+                highlightsCount = deduplicated.size,
                 usedWhisper = usedWhisper,
                 usedVlm = vlmLoaded,
                 usedYamnet = audioEvents.isNotEmpty(),
                 usedYuNet = yuNetFile != null,
-                visualTelemetry = visualTelemetry
+                visualTelemetry = visualTelemetry,
+                benchmarks = currentBenchmarks
             )
         }.also {
-            runCatching { pcmFile?.delete() }
             StudioBackgroundService.stop(context)
-            onProgress(AnalysisProgressState(isRunning = false))
+            onProgress(AnalysisProgressState(isRunning = false, benchmarks = currentBenchmarks))
         }
     }
 
-    private fun transcribeInChunks(
-        projectId: Long,
-        pcmFile: File,
-        totalSamples: Long,
+    /**
+     * Stage 6 regeneration for a specific clip (expands context & re-runs selective Whisper + QualityCheck).
+     */
+    suspend fun regenerateSingleClip(
+        project: VideoProject,
+        clip: HighlightClip,
         language: TranscriptLanguage,
-        onChunkProgress: (Int) -> Unit
-    ): List<TranscriptSegment> {
-        val chunkSamples = AudioExtractor.TARGET_SAMPLE_RATE * 300 // 5 minutes per chunk
-        val allSegments = mutableListOf<TranscriptSegment>()
-        var offsetSamples = 0L
-        var segIdx = 0
+        durationPreset: DurationPreset,
+        customDurationSec: Int?
+    ): Result<HighlightClip> = withContext(Dispatchers.Default) {
+        runCatching {
+            val uri = Uri.parse(project.sourceUri)
+            val extracted = audioExtractor.extract16kMonoPcm(uri, cacheKey = "proj_${project.id}").getOrThrow()
+            val winStart = (clip.startMs - 8_000L).coerceAtLeast(0L)
+            val winEnd = (clip.endMs + 8_000L).coerceAtMost(maxOf(project.durationMs, extracted.durationMs))
+            val startSample = (winStart * AudioExtractor.TARGET_SAMPLE_RATE) / 1000L
+            val sampleCount = (((winEnd - winStart) * AudioExtractor.TARGET_SAMPLE_RATE) / 1000L)
+                .toInt()
+                .coerceAtMost(AudioExtractor.TARGET_SAMPLE_RATE * 150)
 
-        while (offsetSamples < totalSamples && !cancelRequested) {
-            val count = min(chunkSamples.toLong(), totalSamples - offsetSamples).toInt()
-            val pcm = audioExtractor.readFloatWindow(pcmFile, offsetSamples, count)
-            if (pcm.isEmpty()) break
+            val whisperModel = modelManager.findPreferredFastWhisperModel()
+                ?: modelManager.findActiveModelPath(ModelRole.SPEECH_ASR)
 
-            val chunkStartMs = (offsetSamples * 1000L) / AudioExtractor.TARGET_SAMPLE_RATE
-            val chunkBasePct = ((offsetSamples.toDouble() / totalSamples.toDouble()) * 100.0).toInt()
-            val chunkSpanPct = ((count.toDouble() / totalSamples.toDouble()) * 100.0).toInt().coerceAtLeast(1)
-
-            val nativeSegs = WhisperNativeBridge.transcribe(
-                pcm = pcm,
-                language = language.whisperCode,
-                initialPrompt = language.initialPrompt,
-                threads = 4
-            ) { localPct ->
-                onChunkProgress((chunkBasePct + (localPct * chunkSpanPct) / 100).coerceIn(0, 100))
-            }
-
-            nativeSegs.forEach { s ->
-                val cleaned = SubtitleFormatter.cleanAndPunctuate(s.text)
-                if (cleaned.isNotBlank()) {
-                    allSegments.add(
-                        TranscriptSegment(
-                            projectId = projectId,
-                            segmentIndex = segIdx++,
-                            startMs = chunkStartMs + s.startMs,
-                            endMs = chunkStartMs + s.endMs,
-                            text = cleaned,
-                            language = language.whisperCode,
-                            words = s.words.map { w ->
-                                WordTiming(
-                                    text = w.text.trim(),
-                                    startMs = chunkStartMs + w.startMs,
-                                    endMs = chunkStartMs + w.endMs,
-                                    probability = w.prob
-                                )
-                            }.filter { it.text.isNotEmpty() }
-                        )
-                    )
+            var segs = emptyList<TranscriptSegment>()
+            if (whisperModel != null && WhisperNativeBridge.loadModel(whisperModel.primaryPath)) {
+                try {
+                    val pcm = audioExtractor.readFloatWindow(extracted.pcmFile, startSample, sampleCount)
+                    segs = WhisperNativeBridge.transcribe(pcm, language.whisperCode, language.initialPrompt, 4, null)
+                        .mapIndexedNotNull { idx, s ->
+                            val clean = SubtitleFormatter.cleanAndPunctuate(s.text)
+                            if (clean.isBlank()) null
+                            else TranscriptSegment(
+                                projectId = project.id,
+                                segmentIndex = idx,
+                                startMs = winStart + s.startMs,
+                                endMs = winStart + s.endMs,
+                                text = clean
+                            )
+                        }
+                } finally {
+                    WhisperNativeBridge.unload()
                 }
             }
-            offsetSamples += count
+
+            val (newStart, newEnd) = BoundaryRefiner.refineWindow(
+                anchorStartMs = clip.startMs,
+                anchorEndMs = clip.endMs,
+                videoDurationMs = maxOf(project.durationMs, extracted.durationMs),
+                segments = segs,
+                durationPreset = durationPreset,
+                customDurationSec = customDurationSec
+            )
+            val newExcerpt = segs.filter { it.endMs >= newStart && it.startMs <= newEnd }
+                .joinToString(" ") { it.text }.trim().ifBlank { clip.transcriptExcerpt }
+            val report = ClipQualityChecker.inspect(
+                clip.copy(startMs = newStart, endMs = newEnd, transcriptExcerpt = newExcerpt),
+                segs
+            )
+            val updated = clip.copy(
+                startMs = newStart,
+                endMs = newEnd,
+                transcriptExcerpt = newExcerpt,
+                hooks = hookTitleGenerator.generate(newExcerpt, clip.category, project.clippingMode, false),
+                refinementStage = RefinementStage.VERIFIED,
+                qualityNotes = report.summary
+            )
+            highlightDao.upsert(HighlightClipEntity.fromDomain(updated))
+            updated
         }
-        return allSegments
+    }
+
+    private fun generateFastCandidates(
+        durationMs: Long,
+        acousticWindows: List<AcousticWindow>,
+        audioEvents: List<AudioEventDetection>,
+        visualTelemetry: List<FrameVisualTelemetry>
+    ): List<Pair<Long, Long>> {
+        val raw = mutableListOf<Pair<Long, Long>>()
+        val meanRms = acousticWindows.map { it.rmsEnergy }.average().takeIf { !it.isNaN() } ?: 0.05
+
+        // 1. Acoustic energy & speech transition peaks
+        acousticWindows.filter { !it.isSilence && (it.rmsEnergy > meanRms * 1.45 || it.energyDelta > 0.06) }
+            .forEach { w ->
+                val s = (w.startMs - 8_000L).coerceAtLeast(0L)
+                val e = (w.endMs + 16_000L).coerceAtMost(durationMs)
+                if (e - s >= 8_000L) raw.add(s to e)
+            }
+
+        // 2. YAMNet non-speech excitement peaks
+        audioEvents.filter { it.label != "Speech" && it.confidence >= 0.3f }
+            .forEach { ev ->
+                val s = (ev.startMs - 9_000L).coerceAtLeast(0L)
+                val e = (ev.endMs + 15_000L).coerceAtMost(durationMs)
+                if (e - s >= 8_000L) raw.add(s to e)
+            }
+
+        // 3. Visual motion / scene / face reaction peaks
+        visualTelemetry.filter { it.motionScore > 0.22 || it.sceneCutScore > 0.4 || it.faces.isNotEmpty() }
+            .forEach { v ->
+                val s = (v.timestampMs - 8_000L).coerceAtLeast(0L)
+                val e = (v.timestampMs + 18_000L).coerceAtMost(durationMs)
+                if (e - s >= 8_000L) raw.add(s to e)
+            }
+
+        // 4. Fallback evenly spaced scan windows for quiet or uniform videos
+        if (raw.isEmpty() && durationMs > 10_000L) {
+            val step = (durationMs / 6L).coerceAtLeast(25_000L)
+            var t = 0L
+            while (t + 15_000L <= durationMs) {
+                raw.add(t to (t + 25_000L).coerceAtMost(durationMs))
+                t += step
+            }
+        }
+
+        // Quick temporal deduplication before Stage 3 ranking
+        val dedup = mutableListOf<Pair<Long, Long>>()
+        for (pair in raw.sortedBy { it.first }) {
+            val overlaps = dedup.any { DuplicateSuppressor.temporalOverlapRatio(it.first, it.second, pair.first, pair.second) > 0.45 }
+            if (!overlaps) dedup.add(pair)
+        }
+        return dedup.take(28)
+    }
+
+    private fun rankPreliminaryCandidates(
+        projectId: Long,
+        clippingMode: com.convation.clipingai.domain.model.ClippingMode,
+        weights: HighlightWeights,
+        candidates: List<Pair<Long, Long>>,
+        acousticWindows: List<AcousticWindow>,
+        audioEvents: List<AudioEventDetection>,
+        visualTelemetry: List<FrameVisualTelemetry>
+    ): List<HighlightClip> {
+        val prelimClips = candidates.map { (s, e) ->
+            val acSlice = acousticWindows.filter { it.startMs in s..e }
+            val avgRms = acSlice.map { it.rmsEnergy }.average().takeIf { !it.isNaN() } ?: 0.04
+            val maxDelta = acSlice.maxOfOrNull { it.energyDelta } ?: 0.02
+            val speechDensity = if (acSlice.isEmpty()) 0.5 else acSlice.count { !it.isSilence }.toDouble() / acSlice.size
+            val evSlice = audioEvents.filter { it.startMs in s..e && it.label != "Speech" }
+            val visSlice = visualTelemetry.filter { it.timestampMs in s..e }
+
+            val audioScore = (avgRms * 220.0 + maxDelta * 180.0 + (evSlice.maxOfOrNull { it.confidence * 30.0 } ?: 0.0))
+                .coerceIn(15.0, 96.0)
+            val visualScore = if (visSlice.isEmpty()) 48.0 else {
+                val motion = visSlice.map { it.motionScore }.average()
+                val faces = visSlice.count { it.faces.isNotEmpty() }.toDouble() / visSlice.size
+                (30.0 + motion * 85.0 + faces * 25.0).coerceIn(15.0, 96.0)
+            }
+            val emotionScore = (audioScore * 0.6 + (if (evSlice.any { it.label == "Laughter" }) 28.0 else 12.0)).coerceIn(0.0, 100.0)
+            val semanticEst = (42.0 + speechDensity * 38.0).coerceIn(20.0, 88.0)
+            val standaloneEst = if (speechDensity > 0.4) 72.0 else 50.0
+            val hookEst = (45.0 + maxDelta * 200.0).coerceIn(25.0, 90.0)
+            val sceneScore = (75.0 - (1.0 - speechDensity) * 25.0).coerceIn(20.0, 95.0)
+
+            val finalScore = weights.computeScore(
+                semantic = semanticEst,
+                emotion = emotionScore,
+                audio = audioScore,
+                visual = visualScore,
+                standalone = standaloneEst,
+                hook = hookEst,
+                scene = sceneScore
+            ).roundToInt().coerceIn(0, 100)
+
+            val category = when {
+                evSlice.any { it.label == "Laughter" } -> HighlightCategory.FUNNY_MOMENT
+                clippingMode == com.convation.clipingai.domain.model.ClippingMode.GAMING && visualScore >= 60.0 ->
+                    HighlightCategory.GAMING_CLUTCH
+                audioScore >= 70.0 -> HighlightCategory.REACTION
+                else -> HighlightCategory.GENERAL_HIGHLIGHT
+            }
+            val reason = buildString {
+                append("Preliminary ${clippingMode.displayName} peak")
+                evSlice.firstOrNull()?.let { append(" (${it.label})") }
+                if (audioScore >= 65.0) append(" • High vocal energy")
+                if (visualScore >= 65.0) append(" • Active visual motion")
+            }
+
+            HighlightClip(
+                projectId = projectId,
+                startMs = s,
+                endMs = e,
+                score = finalScore,
+                category = category,
+                reason = reason,
+                transcriptExcerpt = "[Preliminary scan — selective Whisper transcription running…]",
+                breakdown = FactorBreakdown(semanticEst, emotionScore, audioScore, visualScore, standaloneEst, hookEst, sceneScore),
+                refinementStage = RefinementStage.PRELIMINARY,
+                qualityNotes = "Preliminary"
+            )
+        }
+        return DuplicateSuppressor.suppressDuplicates(prelimClips, maxClips = 16)
     }
 
     private fun analyzeVisualFrames(
@@ -300,14 +614,14 @@ class SequentialAnalysisOrchestrator(
         if (durationMs <= 0L) return emptyList()
 
         val maxSampledFrames = when (processingMode) {
-            ProcessingMode.LITE -> 60
-            ProcessingMode.BALANCED -> 120
-            ProcessingMode.QUALITY -> 180
+            ProcessingMode.LITE -> 45
+            ProcessingMode.BALANCED -> 90
+            ProcessingMode.QUALITY -> 140
         }
         val minStepMs = when (processingMode) {
-            ProcessingMode.LITE -> 4_000L
-            ProcessingMode.BALANCED -> 2_000L
-            ProcessingMode.QUALITY -> 1_000L
+            ProcessingMode.LITE -> 5_000L
+            ProcessingMode.BALANCED -> 2_500L
+            ProcessingMode.QUALITY -> 1_500L
         }
         val stepMs = maxOf(minStepMs, durationMs / maxSampledFrames)
 
@@ -360,11 +674,7 @@ class SequentialAnalysisOrchestrator(
         endMs: Long
     ): Triple<ByteArray, IntArray, IntArray>? {
         val span = (endMs - startMs).coerceAtLeast(1_000L)
-        val timestamps = listOf(
-            startMs + span / 5,
-            startMs + span / 2,
-            startMs + (span * 4) / 5
-        )
+        val timestamps = listOf(startMs + span / 5, startMs + span / 2, startMs + (span * 4) / 5)
         val retriever = MediaMetadataRetriever()
         val widths = mutableListOf<Int>()
         val heights = mutableListOf<Int>()

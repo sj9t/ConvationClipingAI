@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.convation.clipingai.data.ai.AnalysisProgressState
 import com.convation.clipingai.data.ai.AudioExtractor
 import com.convation.clipingai.data.ai.ExportOutcome
+import com.convation.clipingai.data.ai.FastStreamCopier
 import com.convation.clipingai.data.ai.FrameVisualTelemetry
 import com.convation.clipingai.data.ai.HighlightDetectionEngine
 import com.convation.clipingai.data.ai.HookTitleGenerator
@@ -44,6 +45,7 @@ import com.convation.clipingai.domain.model.LiveClippingControlMode
 import com.convation.clipingai.domain.model.LiveDetectedEvent
 import com.convation.clipingai.domain.model.ModelRole
 import com.convation.clipingai.domain.model.ProcessingMode
+import com.convation.clipingai.domain.model.StageBenchmarkMetrics
 import com.convation.clipingai.domain.model.TextOverlayConfig
 import com.convation.clipingai.domain.model.TranscriptLanguage
 import com.convation.clipingai.domain.model.TranscriptSegment
@@ -96,6 +98,7 @@ data class StudioUiState(
     val youtubeSummary: YouTubeVideoSummary? = null,
     val liveDashboard: LiveDashboardState = LiveDashboardState(),
     val isUploadingYoutube: Boolean = false,
+    val stageBenchmarks: StageBenchmarkMetrics? = null,
     val isImporting: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
@@ -117,11 +120,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val onnxRunner = OnnxModelRunner()
     private val hookGenerator = HookTitleGenerator()
     private val highlightEngine = HighlightDetectionEngine(hookGenerator)
+    private val fastStreamCopier = FastStreamCopier(application)
     private val orchestrator = SequentialAnalysisOrchestrator(
         context = application,
         audioExtractor = audioExtractor,
         onnxRunner = onnxRunner,
         highlightEngine = highlightEngine,
+        hookTitleGenerator = hookGenerator,
+        fastStreamCopier = fastStreamCopier,
         modelManager = modelManager,
         transcriptDao = database.transcriptDao(),
         highlightDao = database.highlightDao()
@@ -275,6 +281,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             youtubeSummary = ytSummary,
             liveDashboard = yt.liveDashboard,
             isUploadingYoutube = yt.isUploading,
+            stageBenchmarks = controls.analysisProgress.benchmarks,
             isImporting = controls.isImporting,
             statusMessage = controls.statusMessage,
             errorMessage = controls.errorMessage
@@ -512,6 +519,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val newEnd = (clip.endMs + deltaEndMs).coerceIn(newStart + 3_000L, projectDuration)
         viewModelScope.launch {
             database.highlightDao().updateBounds(clip.id, newStart, newEnd)
+        }
+    }
+
+    fun regenerateSingleClip(clip: HighlightClip) {
+        val project = uiState.value.selectedProject ?: return
+        viewModelScope.launch {
+            statusMessage.value = "Refining clip…"
+            val res = orchestrator.regenerateSingleClip(
+                project = project,
+                clip = clip,
+                language = transcriptLanguage.value,
+                durationPreset = durationPreset.value,
+                customDurationSec = customDurationSec.value
+            )
+            res.onSuccess { updated ->
+                statusMessage.value = "Regenerated clip (${updated.qualityNotes})."
+            }.onFailure { err ->
+                errorMessage.value = err.message ?: "Unable to regenerate clip."
+            }
+        }
+    }
+
+    fun extractClipFastStreamCopy(clip: HighlightClip) {
+        val project = uiState.value.selectedProject ?: return
+        viewModelScope.launch {
+            statusMessage.value = "Fast stream-copying clip…"
+            val res = fastStreamCopier.extractStreamCopy(
+                sourceUri = Uri.parse(project.sourceUri),
+                startMs = clip.startMs,
+                endMs = clip.endMs,
+                outputBaseName = project.title
+            )
+            res.onSuccess { out ->
+                database.highlightDao().updateExportedPath(clip.id, out.outputFile.absolutePath)
+                statusMessage.value = "Fast-cut MP4 ready (${out.outputFile.name}, sync drift ${out.audioSyncDriftMs}ms)."
+            }.onFailure { err ->
+                errorMessage.value = err.message ?: "Stream copy failed (use Editor for re-encoding)."
+            }
         }
     }
 
