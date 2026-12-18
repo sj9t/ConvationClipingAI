@@ -197,32 +197,50 @@ class OnnxModelRunner {
         val session = createSession(modelFile) ?: return emptyList()
         session.use { s ->
             val inputName = s.inputNames.firstOrNull() ?: return emptyList()
-            val n = sampledFrames.size
+            val windowSize = 100
             val w = 48
             val h = 27
-            val buf = FloatArray(n * h * w * 3)
-            var idx = 0
-            for ((_, bmp) in sampledFrames) {
-                val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
-                val pixels = IntArray(w * h)
-                scaled.getPixels(pixels, 0, w, 0, 0, w, h)
-                if (scaled !== bmp) scaled.recycle()
-                for (p in pixels) {
-                    buf[idx++] = Color.red(p).toFloat()
-                    buf[idx++] = Color.green(p).toFloat()
-                    buf[idx++] = Color.blue(p).toFloat()
+            val allScores = mutableListOf<Double>()
+
+            var start = 0
+            while (start < sampledFrames.size) {
+                val end = min(start + windowSize, sampledFrames.size)
+                val count = end - start
+                val buf = FloatArray(windowSize * h * w * 3)
+                var idx = 0
+                for (slot in 0 until windowSize) {
+                    val bmp = sampledFrames[if (slot < count) start + slot else end - 1].second
+                    val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+                    val pixels = IntArray(w * h)
+                    scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+                    if (scaled !== bmp) scaled.recycle()
+                    for (p in pixels) {
+                        buf[idx++] = Color.red(p).toFloat()
+                        buf[idx++] = Color.green(p).toFloat()
+                        buf[idx++] = Color.blue(p).toFloat()
+                    }
                 }
-            }
-            OnnxTensor.createTensor(
-                env,
-                FloatBuffer.wrap(buf),
-                longArrayOf(1, n.toLong(), h.toLong(), w.toLong(), 3)
-            ).use { tensor ->
-                s.run(mapOf(inputName to tensor)).use { out ->
-                    val scores = extractFloatScores(out[0].value)
-                    scores.take(n).map { it.toDouble().coerceIn(0.0, 1.0) }
+                OnnxTensor.createTensor(
+                    env,
+                    FloatBuffer.wrap(buf),
+                    longArrayOf(1, windowSize.toLong(), h.toLong(), w.toLong(), 3)
+                ).use { tensor ->
+                    s.run(mapOf(inputName to tensor)).use { out ->
+                        val raw = extractFloatScores(out[0].value)
+                        for (j in 0 until count) {
+                            val v = raw.getOrElse(j) { 0f }.toDouble()
+                            val prob = if (v < 0.0 || v > 1.0) {
+                                1.0 / (1.0 + kotlin.math.exp(-v))
+                            } else {
+                                v
+                            }
+                            allScores.add(prob.coerceIn(0.0, 1.0))
+                        }
+                    }
                 }
+                start = end
             }
+            allScores
         }
     }.getOrDefault(emptyList())
 
@@ -249,7 +267,12 @@ class OnnxModelRunner {
             val first = value.firstOrNull()
             when (first) {
                 is FloatArray -> first
-                is Array<*> -> (first.firstOrNull() as? FloatArray) ?: FloatArray(0)
+                is Array<*> -> {
+                    // Handle 3D [1, N, 1] outputs (e.g. TransNetV2 [1, 100, 1]) by flattening rows
+                    FloatArray(first.size) { rowIdx ->
+                        (first[rowIdx] as? FloatArray)?.firstOrNull() ?: 0f
+                    }
+                }
                 else -> FloatArray(0)
             }
         }

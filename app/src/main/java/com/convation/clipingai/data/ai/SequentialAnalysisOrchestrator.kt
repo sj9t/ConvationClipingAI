@@ -235,20 +235,34 @@ class SequentialAnalysisOrchestrator(
             var usedWhisper = false
             val allSelectiveSegments = mutableListOf<TranscriptSegment>()
 
-            if (whisperModel != null && whisperModel.modelId == "sherpa_whisper_tiny_int8" && vadIntervals.isNotEmpty()) {
-                report("Stage 4: Selective AI", 54, "Transcribing VAD speech windows via Sherpa-ONNX Whisper Tiny INT8…")
+            if (whisperModel != null && whisperModel.modelId == "sherpa_whisper_tiny_int8" && pcmFile != null) {
+                report("Stage 4: Selective AI", 54, "Transcribing candidate speech via Sherpa-ONNX Whisper Tiny INT8…")
                 val encoderPath = whisperModel.primaryPath
                 val decoderPath = whisperModel.auxiliaryPath.orEmpty()
                 val tokensPath = File(File(encoderPath).parentFile, "tiny-tokens.txt").absolutePath
+                val targetIntervals = if (vadIntervals.isNotEmpty()) {
+                    vadIntervals.filter { v ->
+                        preliminaryWithIds.any { p -> v.endMs >= p.startMs && v.startMs <= p.endMs }
+                    }
+                } else {
+                    preliminaryWithIds.mapNotNull { prelim ->
+                        val winStart = (prelim.startMs - 2_000L).coerceAtLeast(0L)
+                        val winEnd = (prelim.endMs + 2_000L).coerceAtMost(effectiveDurationMs)
+                        val startSample = (winStart * AudioExtractor.TARGET_SAMPLE_RATE) / 1000L
+                        val sampleCount = (((winEnd - winStart) * AudioExtractor.TARGET_SAMPLE_RATE) / 1000L)
+                            .toInt()
+                            .coerceAtMost(AudioExtractor.TARGET_SAMPLE_RATE * 25)
+                        val pcm = audioExtractor.readFloatWindow(pcmFile, startSample, sampleCount)
+                        if (pcm.isEmpty()) null else VadSpeechInterval(winStart, winEnd, pcm)
+                    }
+                }
                 val sherpaSegs = sherpaOnnxEngine.transcribeWithWhisperOnnx(
                     projectId = project.id,
                     encoderOnnxPath = encoderPath,
                     decoderOnnxPath = decoderPath,
                     tokensPath = tokensPath,
                     languageCode = language.whisperCode,
-                    speechIntervals = vadIntervals.filter { v ->
-                        preliminaryWithIds.any { p -> v.endMs >= p.startMs && v.startMs <= p.endMs }
-                    }
+                    speechIntervals = targetIntervals
                 )
                 if (sherpaSegs.isNotEmpty()) {
                     usedWhisper = true
@@ -271,8 +285,9 @@ class SequentialAnalysisOrchestrator(
                         )
                     }
                 }
-            } else if (whisperModel != null && pcmFile != null && preliminaryWithIds.isNotEmpty()) {
+            } else if (whisperModel != null && whisperModel.modelId != "sherpa_whisper_tiny_int8" && pcmFile != null && preliminaryWithIds.isNotEmpty()) {
                 report("Stage 4: Selective AI", 52, "Loading fast Whisper model for selected moments…")
+                VlmNativeBridge.init(context.applicationInfo.nativeLibraryDir)
                 if (WhisperNativeBridge.loadModel(whisperModel.primaryPath)) {
                     try {
                         usedWhisper = true
@@ -506,23 +521,45 @@ class SequentialAnalysisOrchestrator(
                 ?: modelManager.findActiveModelPath(ModelRole.SPEECH_ASR)
 
             var segs = emptyList<TranscriptSegment>()
-            if (whisperModel != null && WhisperNativeBridge.loadModel(whisperModel.primaryPath)) {
-                try {
-                    val pcm = audioExtractor.readFloatWindow(extracted.pcmFile, startSample, sampleCount)
-                    segs = WhisperNativeBridge.transcribe(pcm, language.whisperCode, language.initialPrompt, 4, null)
-                        .mapIndexedNotNull { idx, s ->
-                            val clean = SubtitleFormatter.cleanAndPunctuate(s.text)
-                            if (clean.isBlank()) null
-                            else TranscriptSegment(
-                                projectId = project.id,
-                                segmentIndex = idx,
-                                startMs = winStart + s.startMs,
-                                endMs = winStart + s.endMs,
-                                text = clean
-                            )
-                        }
-                } finally {
-                    WhisperNativeBridge.unload()
+            if (whisperModel != null && whisperModel.modelId == "sherpa_whisper_tiny_int8") {
+                val pcm = audioExtractor.readFloatWindow(
+                    extracted.pcmFile,
+                    startSample,
+                    sampleCount.coerceAtMost(AudioExtractor.TARGET_SAMPLE_RATE * 25)
+                )
+                if (pcm.isNotEmpty()) {
+                    val enc = whisperModel.primaryPath
+                    val dec = whisperModel.auxiliaryPath.orEmpty()
+                    val tok = File(File(enc).parentFile, "tiny-tokens.txt").absolutePath
+                    segs = sherpaOnnxEngine.transcribeWithWhisperOnnx(
+                        projectId = project.id,
+                        encoderOnnxPath = enc,
+                        decoderOnnxPath = dec,
+                        tokensPath = tok,
+                        languageCode = language.whisperCode,
+                        speechIntervals = listOf(VadSpeechInterval(winStart, winEnd, pcm))
+                    )
+                }
+            } else if (whisperModel != null) {
+                VlmNativeBridge.init(context.applicationInfo.nativeLibraryDir)
+                if (WhisperNativeBridge.loadModel(whisperModel.primaryPath)) {
+                    try {
+                        val pcm = audioExtractor.readFloatWindow(extracted.pcmFile, startSample, sampleCount)
+                        segs = WhisperNativeBridge.transcribe(pcm, language.whisperCode, language.initialPrompt, 4, null)
+                            .mapIndexedNotNull { idx, s ->
+                                val clean = SubtitleFormatter.cleanAndPunctuate(s.text)
+                                if (clean.isBlank()) null
+                                else TranscriptSegment(
+                                    projectId = project.id,
+                                    segmentIndex = idx,
+                                    startMs = winStart + s.startMs,
+                                    endMs = winStart + s.endMs,
+                                    text = clean
+                                )
+                            }
+                    } finally {
+                        WhisperNativeBridge.unload()
+                    }
                 }
             }
 

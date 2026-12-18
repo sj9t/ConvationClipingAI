@@ -47,7 +47,11 @@ class VideoImportService(private val context: Context) {
             var thumbnailPath: String? = null
 
             try {
-                retriever.setDataSource(context, uri)
+                if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                    retriever.setDataSource(uri.path!!)
+                } else {
+                    retriever.setDataSource(context, uri)
+                }
 
                 val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
                     .equals("yes", ignoreCase = true)

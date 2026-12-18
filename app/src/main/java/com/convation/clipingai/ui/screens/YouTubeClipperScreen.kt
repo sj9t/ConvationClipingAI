@@ -207,6 +207,14 @@ fun YouTubeClipperScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Attach Video File")
                         }
+                        if (!metadata.directStreamUrl.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { onAttachAuthorizedStreamUrl(metadata.directStreamUrl) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Import Direct Stream")
+                            }
+                        }
                     }
 
                     OutlinedTextField(

@@ -8,6 +8,7 @@ import com.convation.clipingai.data.ai.HookTitleGenerator
 import com.convation.clipingai.data.ai.ModelManagerRepository
 import com.convation.clipingai.data.ai.OnnxModelRunner
 import com.convation.clipingai.data.ai.StudioBackgroundService
+import com.convation.clipingai.data.ai.VlmNativeBridge
 import com.convation.clipingai.data.ai.WhisperNativeBridge
 import com.convation.clipingai.data.local.HighlightClipEntity
 import com.convation.clipingai.data.local.HighlightDao
@@ -153,8 +154,9 @@ class YouTubeLiveEngine(
             synchronized(bufferLock) { ringBuffer.clear() }
 
             var whisperLoaded = false
-            val whisperModel = modelManager.findActiveModelPath(ModelRole.SPEECH_ASR)
+            val whisperModel = modelManager.findPreferredWhisperCppModel()
             if (whisperModel != null) {
+                VlmNativeBridge.init(context.applicationInfo.nativeLibraryDir)
                 whisperLoaded = WhisperNativeBridge.loadModel(whisperModel.primaryPath)
             }
 

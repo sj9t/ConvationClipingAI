@@ -55,7 +55,11 @@ class FastStreamCopier(private val context: Context) {
             var lastVideoPtsUs = -1L
 
             try {
-                extractor.setDataSource(context, sourceUri, null)
+                if (sourceUri.scheme == "file" && !sourceUri.path.isNullOrBlank()) {
+                    extractor.setDataSource(sourceUri.path!!)
+                } else {
+                    extractor.setDataSource(context, sourceUri, null)
+                }
                 val trackCount = extractor.trackCount
                 val trackIndexMap = mutableMapOf<Int, Int>()
                 var maxBufSize = 256 * 1024

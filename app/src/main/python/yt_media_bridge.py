@@ -43,7 +43,7 @@ def inspect_media_metadata(url: str) -> str:
                 not fmt.get("has_drm")
                 and fmt.get("vcodec") != "none"
                 and fmt.get("acodec") != "none"
-                and fmt.get("ext") in ("mp4", "m3u8")
+                and (fmt.get("ext") in ("mp4", "m3u8") or fmt.get("protocol") in ("m3u8", "m3u8_native"))
                 and fmt.get("url")
             ):
                 direct_url = fmt["url"]
@@ -81,7 +81,7 @@ def download_permitted_media(url: str, output_dir: str) -> str:
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "format": "best[ext=mp4][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]",
+        "format": "best[ext=mp4][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best[ext=mp4]",
         "outtmpl": out_tmpl,
     }
     try:

@@ -391,7 +391,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "Metadata loaded. Attach an authorized video file or permitted stream URL."
                         }
                     },
-                    isAuthorizedStreamAvailable = info.directUrl.isNotBlank() && info.restrictedReason.isBlank()
+                    isAuthorizedStreamAvailable = info.directUrl.isNotBlank() && info.restrictedReason.isBlank(),
+                    directStreamUrl = info.directUrl.takeIf { it.isNotBlank() && info.restrictedReason.isBlank() }
                 )
                 statusMessage.value = "Inspected via yt-dlp: ${info.title}"
             }.onFailure { err ->
@@ -865,6 +866,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = modelManager.downloadModel(spec)
             result.onSuccess { statusMessage.value = "Downloaded ${spec.name}" }
                 .onFailure { err -> errorMessage.value = err.message ?: "Model download failed." }
+        }
+    }
+
+    fun importLocalModel(spec: AiModelSpec, uri: Uri) {
+        viewModelScope.launch {
+            val result = modelManager.importLocalModel(spec, uri)
+            result.onSuccess { statusMessage.value = "Imported ${spec.name}" }
+                .onFailure { err -> errorMessage.value = err.message ?: "Model import failed." }
         }
     }
 

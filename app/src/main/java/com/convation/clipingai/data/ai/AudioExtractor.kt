@@ -68,13 +68,23 @@ class AudioExtractor(private val context: Context) {
                 )
             }
 
+            val writeFile = if (!cacheKey.isNullOrBlank()) {
+                File(outDir, "pcm_${cacheKey}.raw.part")
+            } else {
+                outFile
+            }
+
             val extractor = MediaExtractor()
             var codec: MediaCodec? = null
             var totalSamplesWritten = 0L
             var trackDurationUs = 0L
 
             try {
-                extractor.setDataSource(context, videoUri, null)
+                if (videoUri.scheme == "file" && !videoUri.path.isNullOrBlank()) {
+                    extractor.setDataSource(videoUri.path!!)
+                } else {
+                    extractor.setDataSource(context, videoUri, null)
+                }
                 val audioTrackIndex = (0 until extractor.trackCount).firstOrNull { idx ->
                     val mime = extractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)
                     mime?.startsWith("audio/") == true
@@ -90,8 +100,16 @@ class AudioExtractor(private val context: Context) {
                     0L
                 }
 
-                var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                var channelCount = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                var sampleRate = if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                } else {
+                    44_100
+                }
+                var channelCount = if (inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                } else {
+                    2
+                }
 
                 codec = MediaCodec.createDecoderByType(mime)
                 codec.configure(inputFormat, null, null, 0)
@@ -102,7 +120,7 @@ class AudioExtractor(private val context: Context) {
                 var outputDone = false
                 val monoChunk = FloatArray(8192)
 
-                DataOutputStream(BufferedOutputStream(FileOutputStream(outFile), 64 * 1024)).use { dos ->
+                DataOutputStream(BufferedOutputStream(FileOutputStream(writeFile), 64 * 1024)).use { dos ->
                     while (!outputDone) {
                         if (!inputDone) {
                             val inIdx = codec.dequeueInputBuffer(10_000L)
@@ -179,6 +197,14 @@ class AudioExtractor(private val context: Context) {
                 runCatching { codec?.stop() }
                 runCatching { codec?.release() }
                 runCatching { extractor.release() }
+            }
+
+            if (writeFile != outFile) {
+                if (outFile.exists()) outFile.delete()
+                if (!writeFile.renameTo(outFile)) {
+                    writeFile.copyTo(outFile, overwrite = true)
+                    writeFile.delete()
+                }
             }
 
             val acousticWindows = analyzeAcousticWindows(outFile)

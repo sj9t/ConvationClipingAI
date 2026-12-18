@@ -38,6 +38,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -47,11 +48,14 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.convation.clipingai.domain.model.AiModelSpec
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -115,6 +119,17 @@ fun StudioRoot(viewModel: MainViewModel) {
                 )
             }
             viewModel.updateExportConfig { it.copy(musicUri = uri.toString()) }
+        }
+    }
+
+    var pendingLocalModelSpec by remember { mutableStateOf<AiModelSpec?>(null) }
+    val modelFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val spec = pendingLocalModelSpec
+        pendingLocalModelSpec = null
+        if (uri != null && spec != null) {
+            viewModel.importLocalModel(spec, uri)
         }
     }
 
@@ -193,7 +208,16 @@ fun StudioRoot(viewModel: MainViewModel) {
 
         Scaffold(
             containerColor = StudioColors.Background,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = StudioColors.SurfaceElevated,
+                        contentColor = StudioColors.TextPrimary,
+                        actionColor = StudioColors.AccentCyan
+                    )
+                }
+            },
             topBar = {
                 TopAppBar(
                     title = {
@@ -448,6 +472,10 @@ fun StudioRoot(viewModel: MainViewModel) {
                             compatibilityResults = uiState.compatibilityResults,
                             onRefreshCapabilities = viewModel::refreshDeviceCapabilities,
                             onDownloadModel = viewModel::downloadModel,
+                            onImportLocalModel = { spec ->
+                                pendingLocalModelSpec = spec
+                                modelFilePickerLauncher.launch(arrayOf("*/*"))
+                            },
                             onCancelDownload = viewModel::cancelModelDownload,
                             onActivateModel = viewModel::activateModel,
                             onDeleteModel = viewModel::deleteModel,

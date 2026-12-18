@@ -41,7 +41,10 @@ private val StudioDarkColorScheme = darkColorScheme(
     onSurfaceVariant = StudioColors.TextSecondary,
     outline = StudioColors.SurfaceBorder,
     error = StudioColors.Error,
-    onError = Color.White
+    onError = Color.White,
+    inverseSurface = StudioColors.SurfaceElevated,
+    inverseOnSurface = StudioColors.TextPrimary,
+    inversePrimary = StudioColors.AccentCyan
 )
 
 private val StudioTypography = Typography(

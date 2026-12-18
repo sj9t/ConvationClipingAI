@@ -24,7 +24,7 @@ import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.Crop
-import androidx.media3.effect.GaussianBlur
+import androidx.media3.effect.GaussianBlurWithFrameOverlaid
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextureOverlay
@@ -190,16 +190,16 @@ class VideoExportEngine(private val context: Context) {
                 )
             }
 
+            if (exportConfig.reframeMode == ReframeMode.BLUR_BACKGROUND) {
+                videoEffects.add(GaussianBlurWithFrameOverlaid(22f, 2f, 0.90f, 0.90f))
+            }
+
             val presentationLayout = if (exportConfig.reframeMode == ReframeMode.BLUR_BACKGROUND ||
                 exportConfig.reframeMode == ReframeMode.ORIGINAL
             ) {
                 Presentation.LAYOUT_SCALE_TO_FIT
             } else {
                 Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-            }
-
-            if (exportConfig.reframeMode == ReframeMode.BLUR_BACKGROUND) {
-                videoEffects.add(GaussianBlur(22f))
             }
 
             val targetShortSide = exportConfig.resolution.targetShortSidePx

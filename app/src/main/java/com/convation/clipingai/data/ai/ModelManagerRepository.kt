@@ -1,6 +1,7 @@
 package com.convation.clipingai.data.ai
 
 import android.content.Context
+import android.net.Uri
 import com.convation.clipingai.data.local.InstalledModelEntity
 import com.convation.clipingai.data.local.ModelInstallDao
 import com.convation.clipingai.domain.model.AiModelSpec
@@ -60,6 +61,11 @@ class ModelManagerRepository(
     }
 
     suspend fun downloadModel(spec: AiModelSpec): Result<InstalledModelEntity> = withContext(Dispatchers.IO) {
+        if (spec.downloadUrl.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("This optional model has no hosted download; tap Import Local File instead.")
+            )
+        }
         cancelDownloadFlag = false
         val modelsDir = File(context.filesDir, "ai_models/${spec.id}").apply { mkdirs() }
         val primaryFile = File(modelsDir, spec.fileName)
@@ -131,6 +137,44 @@ class ModelManagerRepository(
         }
     }
 
+    suspend fun importLocalModel(spec: AiModelSpec, uri: Uri): Result<InstalledModelEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val modelsDir = File(context.filesDir, "ai_models/${spec.id}").apply { mkdirs() }
+            val targetFile = File(modelsDir, spec.fileName)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                    }
+                }
+            } ?: error("Unable to open selected model file.")
+            if (targetFile.length() < 1024L) {
+                targetFile.delete()
+                error("Selected file is empty or too small.")
+            }
+
+            val existingSameRole = ModelCatalog.allModels
+                .filter { it.role == spec.role }
+                .mapNotNull { modelInstallDao.getById(it.id) }
+            val entity = InstalledModelEntity(
+                modelId = spec.id,
+                primaryPath = targetFile.absolutePath,
+                auxiliaryPath = null,
+                fileSizeBytes = targetFile.length(),
+                sha256 = digest.digest().joinToString("") { "%02x".format(it) },
+                installedAtEpochMs = System.currentTimeMillis(),
+                isActiveForRole = existingSameRole.none { it.isActiveForRole }
+            )
+            modelInstallDao.upsert(entity)
+            entity
+        }
+    }
+
     suspend fun deleteModel(spec: AiModelSpec) = withContext(Dispatchers.IO) {
         modelInstallDao.deleteById(spec.id)
         File(context.filesDir, "ai_models/${spec.id}").deleteRecursively()
@@ -150,6 +194,7 @@ class ModelManagerRepository(
         val startMs = System.currentTimeMillis()
         val ok = when (spec.runtime) {
             ModelRuntime.WHISPER_CPP -> {
+                VlmNativeBridge.init(context.applicationInfo.nativeLibraryDir)
                 val loaded = WhisperNativeBridge.loadModel(primary.absolutePath)
                 WhisperNativeBridge.unload()
                 loaded
@@ -167,7 +212,30 @@ class ModelManagerRepository(
                 } else {
                     val tokens = File(primary.parentFile, "tiny-tokens.txt")
                     val dec = installed.auxiliaryPath?.let { File(it) }
-                    primary.exists() && dec?.exists() == true && tokens.exists()
+                    if (!primary.exists() || dec?.exists() != true || !tokens.exists()) {
+                        false
+                    } else {
+                        val modelCfg = com.k2fsa.sherpa.onnx.OfflineModelConfig(
+                            whisper = com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig(
+                                encoder = primary.absolutePath,
+                                decoder = dec.absolutePath,
+                                language = "",
+                                task = "transcribe"
+                            ),
+                            tokens = tokens.absolutePath,
+                            numThreads = 2,
+                            provider = "cpu",
+                            modelType = "whisper"
+                        )
+                        runCatching {
+                            val rec = com.k2fsa.sherpa.onnx.OfflineRecognizer(
+                                assetManager = null,
+                                config = com.k2fsa.sherpa.onnx.OfflineRecognizerConfig(modelConfig = modelCfg)
+                            )
+                            rec.release()
+                            true
+                        }.getOrDefault(false)
+                    }
                 }
             }
             ModelRuntime.MEDIAPIPE_LITERT -> {
@@ -215,9 +283,22 @@ class ModelManagerRepository(
     }
 
     suspend fun findPreferredFastWhisperModel(): InstalledModelEntity? {
+        val active = findActiveModelPath(ModelRole.SPEECH_ASR)
+        if (active != null && (active.modelId == "whisper_tiny_q8" || active.modelId == "sherpa_whisper_tiny_int8")) {
+            return active
+        }
         val tiny = modelInstallDao.getById("whisper_tiny_q8")
         if (tiny != null && File(tiny.primaryPath).exists()) return tiny
-        return findActiveModelPath(ModelRole.SPEECH_ASR)
+        return active
+    }
+
+    suspend fun findPreferredWhisperCppModel(): InstalledModelEntity? {
+        val ggmlIds = ModelCatalog.allModels
+            .filter { it.role == ModelRole.SPEECH_ASR && it.runtime == ModelRuntime.WHISPER_CPP }
+            .map { it.id }
+            .toSet()
+        val installed = modelInstallDao.getAll().filter { it.modelId in ggmlIds && File(it.primaryPath).exists() }
+        return installed.firstOrNull { it.isActiveForRole } ?: installed.firstOrNull()
     }
 
     private fun downloadSingleFile(
@@ -231,47 +312,53 @@ class ModelManagerRepository(
         val request = Request.Builder().url(url).build()
         val digest = MessageDigest.getInstance("SHA-256")
 
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                error("Download failed (${response.code}) for ${targetFile.name}")
-            }
-            val body = response.body ?: error("Empty response body for ${targetFile.name}")
-            val contentLen = body.contentLength()
-            var totalRead = 0L
-            val buffer = ByteArray(64 * 1024)
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("Download failed (${response.code}) for ${targetFile.name}")
+                }
+                val body = response.body ?: error("Empty response body for ${targetFile.name}")
+                val contentLen = body.contentLength()
+                var totalRead = 0L
+                val buffer = ByteArray(64 * 1024)
 
-            body.byteStream().use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    while (true) {
-                        if (cancelDownloadFlag) {
-                            throw CancellationException("Download cancelled")
-                        }
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        totalRead += read
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        while (true) {
+                            if (cancelDownloadFlag) {
+                                throw CancellationException("Download cancelled")
+                            }
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            totalRead += read
 
-                        val frac = if (contentLen > 0L) {
-                            (totalRead.toFloat() / contentLen.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            0f
+                            val frac = if (contentLen > 0L) {
+                                (totalRead.toFloat() / contentLen.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                            _downloadProgress.value = ModelDownloadProgress(
+                                modelId = modelId,
+                                progress = (progressBase + frac * progressSpan).coerceIn(0f, 1f),
+                                bytesDownloaded = totalRead,
+                                totalBytes = contentLen
+                            )
                         }
-                        _downloadProgress.value = ModelDownloadProgress(
-                            modelId = modelId,
-                            progress = (progressBase + frac * progressSpan).coerceIn(0f, 1f),
-                            bytesDownloaded = totalRead,
-                            totalBytes = contentLen
-                        )
                     }
                 }
             }
-        }
 
-        if (targetFile.exists()) targetFile.delete()
-        if (!tempFile.renameTo(targetFile)) {
-            error("Failed to finalize downloaded file ${targetFile.name}")
+            if (targetFile.exists()) targetFile.delete()
+            if (!tempFile.renameTo(targetFile)) {
+                error("Failed to finalize downloaded file ${targetFile.name}")
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        } finally {
+            if (tempFile.exists()) {
+                runCatching { tempFile.delete() }
+            }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }

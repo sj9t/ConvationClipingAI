@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -59,6 +60,7 @@ fun ModelsScreen(
     compatibilityResults: Map<String, ModelCompatibilityResult>,
     onRefreshCapabilities: () -> Unit,
     onDownloadModel: (AiModelSpec) -> Unit,
+    onImportLocalModel: (AiModelSpec) -> Unit,
     onCancelDownload: () -> Unit,
     onActivateModel: (AiModelSpec) -> Unit,
     onDeleteModel: (AiModelSpec) -> Unit,
@@ -222,14 +224,37 @@ fun ModelsScreen(
                         Text("Cancel Download")
                     }
                 } else if (installed == null) {
-                    Button(
-                        onClick = { onDownloadModel(spec) },
-                        enabled = downloadProgress == null,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Outlined.Download, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Download (${spec.sizeEstimateLabel})")
+                    if (spec.downloadUrl.isBlank()) {
+                        OutlinedButton(
+                            onClick = { onImportLocalModel(spec) },
+                            enabled = downloadProgress == null,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Import Local File (${spec.fileName})")
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { onDownloadModel(spec) },
+                                enabled = downloadProgress == null,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download (${spec.sizeEstimateLabel})")
+                            }
+                            OutlinedButton(
+                                onClick = { onImportLocalModel(spec) },
+                                enabled = downloadProgress == null
+                            ) {
+                                Icon(Icons.Outlined.FolderOpen, contentDescription = "Import local model file")
+                            }
+                        }
                     }
                 } else {
                     Row(

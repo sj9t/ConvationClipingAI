@@ -94,14 +94,14 @@ jobs:
           name: ConvationClipingAI-release-apk
           path: app/build/outputs/apk/release/app-release.apk
 
-      - name: Publish GitHub Release v1.1.0
+      - name: Publish GitHub Release v1.1.1
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk ConvationClipingAI-v1.1.0-release.apk
-          gh release create v1.1.0 ConvationClipingAI-v1.1.0-release.apk \
-            --title "Convation Cliping AI v1.1.0" \
-            --notes "Unified AI stack: Chaquopy + yt-dlp (permitted URLs), Sherpa-ONNX + Silero VAD + Whisper Tiny INT8 ONNX, MediaPipe GenAI + LiteRT (Qwen2.5-0.5B/1.5B), Media3 GaussianBlur, automatic model selector, and third-party license registry." \
+          cp app/build/outputs/apk/release/app-release.apk ConvationClipingAI-v1.1.1-release.apk
+          gh release create v1.1.1 ConvationClipingAI-v1.1.1-release.apk \
+            --title "Convation Cliping AI v1.1.1 (Bug Fix Release)" \
+            --notes "Fixes Qwen3-VL-2B-Instruct GGUF/mmproj 404 URLs, TransNetV2 (MIT) & YAMNet (Apache-2.0) download URLs, dark-mode Snackbar contrast, TransNetV2 fixed [1,100,27,48,3] batch inference, ggml-cpu dynamic backend loading before Whisper, Sherpa-ONNX Whisper Tiny fallback without Silero VAD, atomic PCM audio cache, crisp foreground BLUR_BACKGROUND export, and local model file import." \
             --target "${{ github.sha }}" || \
-          gh release upload v1.1.0 ConvationClipingAI-v1.1.0-release.apk --clobber
+          gh release upload v1.1.1 ConvationClipingAI-v1.1.1-release.apk --clobber

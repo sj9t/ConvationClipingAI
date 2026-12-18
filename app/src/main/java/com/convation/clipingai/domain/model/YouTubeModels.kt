@@ -25,7 +25,8 @@ data class YouTubeVideoMetadata(
     val chapters: List<YouTubeChapter> = emptyList(),
     val liveStatus: YouTubeLiveStatus = YouTubeLiveStatus.UNKNOWN,
     val accessNote: String = "",
-    val isAuthorizedStreamAvailable: Boolean = false
+    val isAuthorizedStreamAvailable: Boolean = false,
+    val directStreamUrl: String? = null
 )
 
 data class YouTubeVideoSummary(
