@@ -85,6 +85,11 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // CMake/Chaquopy target arm64-v8a and x86_64; exclude unused 32-bit x86/armeabi-v7a
+            // (also resolves upstream sherpa-onnx-static-link stray x86/libonnxruntime.so duplicate).
+            excludes += listOf("**/x86/*.so", "**/armeabi-v7a/*.so")
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
