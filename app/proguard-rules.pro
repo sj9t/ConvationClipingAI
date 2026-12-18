@@ -1,4 +1,23 @@
 # Keep Room & Serialization classes
 -keep class com.convation.clipingai.data.local.** { *; }
--keepattributes *Annotation*, InnerClasses
+-keep class com.convation.clipingai.domain.model.** { *; }
+-keep class com.convation.clipingai.data.ai.NativeWhisperSegment { *; }
+-keep class com.convation.clipingai.data.ai.NativeWhisperWord { *; }
+-keep class com.convation.clipingai.data.ai.VlmCandidateAssessment { *; }
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.**
+
+# Keep JNI native bridges and callbacks invoked from C++
+-keep class com.convation.clipingai.data.ai.WhisperNativeBridge { *; }
+-keep class com.convation.clipingai.data.ai.VlmNativeBridge { *; }
+-keep interface com.convation.clipingai.data.ai.WhisperProgressListener { *; }
+-keepclassmembers class * implements com.convation.clipingai.data.ai.WhisperProgressListener {
+    public void onProgress(int);
+}
+
+# ONNX Runtime & Media3
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+-dontwarn androidx.media3.**
+-dontwarn okhttp3.**
+-dontwarn okio.**

@@ -3,12 +3,23 @@ package com.convation.clipingai.ui
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.convation.clipingai.R
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Memory
@@ -124,16 +135,30 @@ fun StudioRoot(viewModel: MainViewModel) {
                 drawerContentColor = StudioColors.TextPrimary
             ) {
                 Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "Convation Cliping AI",
-                    style = MaterialTheme.typography.titleMedium,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 20.dp)
-                )
-                Text(
-                    text = "Open-Source Video Studio",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                )
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.app_logo),
+                        contentDescription = "Convation Cliping AI Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "Convation Cliping AI",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Open-Source Video Studio",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
                 HorizontalDivider(
                     color = StudioColors.SurfaceBorder,
                     modifier = Modifier.padding(vertical = 12.dp)
